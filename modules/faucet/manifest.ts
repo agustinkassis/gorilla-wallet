@@ -8,6 +8,8 @@ export type Faucet = {
   gate: "captcha" | "login"
   /** a keyless claim API in CypherFaucet's shape: POST {network, address}, GET info; claims without opening the site */
   api?: { claim: string; info: string; network: string }
+  /** a keyless proof-of-work API (shrincsnet's): GET challenge {challenge, bits}, POST claim {address, challenge, nonce}, GET info */
+  pow?: { challenge: string; claim: string; info: string }
   note?: string
 }
 export type FaucetConfig = { faucets: Faucet[]; notice?: string }
@@ -61,6 +63,27 @@ export const faucets: ModuleManifest[] = [
     config: {
       notice: "Testnet3 is deprecated (Bitcoin Core 30 dropped it): few faucets still pay. Testnet4 or Signet are better bets.",
       faucets: [{ name: "coinfaucet.eu", url: "https://coinfaucet.eu/en/btc-testnet/", gate: "captcha" }],
+    } satisfies FaucetConfig,
+  },
+  {
+    ...faucet,
+    id: "faucet-shrincs",
+    chains: ["shrincs"],
+    hosts: ["faucet.shrincsnet.com"],
+    config: {
+      faucets: [
+        {
+          name: "SHRINCSNET Faucet",
+          url: "https://faucet.shrincsnet.com/?address={address}",
+          gate: "captcha",
+          pow: {
+            challenge: "https://faucet.shrincsnet.com/api/challenge",
+            claim: "https://faucet.shrincsnet.com/api/claim",
+            info: "https://faucet.shrincsnet.com/api/info",
+          },
+          note: "no captcha: the wallet solves its small proof of work",
+        },
+      ],
     } satisfies FaucetConfig,
   },
 ]

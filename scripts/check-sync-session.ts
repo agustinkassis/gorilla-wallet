@@ -62,7 +62,7 @@ async function main() {
     await db.address.deleteMany({ where: { walletId: wallet.id } })
     await db.addressState.deleteMany({ where: { walletId: wallet.id } })
     await db.receiveCursor.upsert({ where: { walletId_family: { walletId: wallet.id, family: "main" } }, create: { walletId: wallet.id, family: "main", index: 8 }, update: { index: 8 } })
-    const skipped = deriveAddress(xpub, 0, 8, "main").address
+    const skipped = deriveAddress({ xpub: xpub }, 0, 8, "main").address
     await db.address.create({ data: { walletId: wallet.id, family: "main", address: skipped, change: 0, index: 8, scripthash: scriptHash(skipped, "main") } })
     const session = await openSyncSession([wallet], ["btc"], 5000)
     active = session

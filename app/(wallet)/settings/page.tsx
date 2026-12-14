@@ -1,5 +1,6 @@
 "use client"
 
+import { P2MR_SCHEMES, SHRINCS_STATEFUL } from "@/lib/p2mr"
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { CheckIcon, DownloadIcon, EyeIcon, EyeOffIcon, NetworkIcon, PuzzleIcon, Trash2Icon, UploadIcon } from "lucide-react"
 import { toast } from "sonner"
@@ -483,6 +484,14 @@ function WalletCard() {
               </div>
             )}
             <Info label="Account xpub" value={displayXpub(a.xpub, family)} />
+            {a.p2mr && (
+              <>
+                <Info label="P2MR leaves" value={`${P2MR_SCHEMES[a.p2mr.scheme].label}: ${P2MR_SCHEMES[a.p2mr.scheme].detail}`} />
+                <Info label="SHRINCS public key" value={a.p2mr.shrincs} />
+                {a.p2mr.p521 && <Info label="P-521 account key" value={a.p2mr.p521} />}
+                <Info label="SHRINCS stateful signatures" value={`${Math.min(a.shrincsUsed ?? 0, SHRINCS_STATEFUL)} of ${SHRINCS_STATEFUL} used, then stateless`} />
+              </>
+            )}
           </div>
         ))}
         {wallet.kind !== "env" && (

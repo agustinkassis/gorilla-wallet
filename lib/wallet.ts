@@ -2,8 +2,9 @@ import { HDKey } from "@scure/bip32"
 import { Address, OutScript, p2wpkh } from "@scure/btc-signer"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, concatBytes } from "@noble/hashes/utils.js"
-import { createBase58check } from "@scure/base"
+import { bech32m, createBase58check } from "@scure/base"
 import { CHAINS, networkOf, type Chain, type Family } from "@/lib/chains"
+import { p2mrAddress, p2mrAt, type P2mrKeys } from "@/lib/p2mr"
 
 export { CHAINS, CHAIN_IDS, WEB_CHAIN_IDS, FAMILIES, familyOf, isChain, replayPairs, syncedChains, type Chain, type Family } from "@/lib/chains"
 
@@ -26,7 +27,14 @@ export type Fees = { fastestFee: number; halfHourFee: number; hourFee: number; e
 /** env: the .env seed · seed: software wallet (encrypted with its password, if it has one) · watch: xpub only */
 export type WalletKind = "env" | "seed" | "watch"
 /** A wallet's account key on one family of chains (xpub stored with mainnet version bytes). */
-export type Account = { xpub: string; path: string; fingerprint: number }
+export type Account = {
+  xpub: string
+  path: string
+  fingerprint: number
+  /** SHRINCSNET: P2MR keys (its addresses are P2MR, not P2WPKH) and SHRINCS stateful signatures used so far */
+  p2mr?: P2mrKeys
+  shrincsUsed?: number
+}
 export type WalletInfo = {
   id: string
   name: string
@@ -142,17 +150,23 @@ export const displayXpub = (xpub: string, family: Family) =>
 
 export const DERIVATION_PATH = /^m(\/\d+'?)+$/
 
-export function deriveAddress(xpub: string, change: 0 | 1, index: number, family: Family) {
-  const key = HDKey.fromExtendedKey(xpub).deriveChild(change).deriveChild(index)
-  return { address: p2wpkh(key.publicKey!, networkOf(family)).address!, publicKey: key.publicKey! }
+type Keys = Pick<Account, "xpub" | "p2mr">
+
+/** P2WPKH, or P2MR on an account with P2MR keys (SHRINCSNET) */
+export function deriveAddress(account: Keys, change: 0 | 1, index: number, family: Family) {
+  if (account.p2mr) return { address: p2mrAddress(p2mrAt(account.p2mr, account.xpub, change, index).script, networkOf(family).bech32) }
+  const key = HDKey.fromExtendedKey(account.xpub).deriveChild(change).deriveChild(index)
+  return { address: p2wpkh(key.publicKey!, networkOf(family)).address! }
 }
 
-export function deriveAddresses(xpub: string, family: Family, count = ADDRESS_COUNT, change: 0 | 1 = 0) {
-  const branch = HDKey.fromExtendedKey(xpub).deriveChild(change)
-  return Array.from({ length: count }, (_, i) => p2wpkh(branch.deriveChild(i).publicKey!, networkOf(family)).address!)
-}
+export const deriveAddresses = (account: Keys, family: Family, count = ADDRESS_COUNT, change: 0 | 1 = 0) =>
+  Array.from({ length: count }, (_, i) => deriveAddress(account, change, i, family).address)
 
-export const addressScript = (address: string, family: Family) => OutScript.encode(Address(networkOf(family)).decode(address))
+/** P2MR (witness v2, `tb1z…`) isn't in scure's address codec: `OP_2 <32-byte root>` */
+export const addressScript = (address: string, family: Family) =>
+  /^[a-z]+1z/i.test(address)
+    ? Uint8Array.of(0x52, 0x20, ...bech32m.fromWords(bech32m.decode(address.toLowerCase() as `${string}1${string}`).words.slice(1)))
+    : OutScript.encode(Address(networkOf(family)).decode(address))
 
 // Electrum scripthash: sha256(scriptPubKey), byte-reversed hex.
 export const scriptHash = (address: string, family: Family) => bytesToHex(sha256(addressScript(address, family)).reverse())

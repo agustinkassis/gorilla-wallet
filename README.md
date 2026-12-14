@@ -1,7 +1,7 @@
 # 🦍 Gorilla Wallet
 
 A self-hosted, multi-wallet Bitcoin wallet with optional Nostr login, coin control, several networks (Bitcoin, the
-**Blake2b (XBT)** fork, **eCash (ECX)** with BIP300 drivechains, Testnet4, Testnet3, Signet) and a desktop app for macOS, Windows and Linux.
+**Blake2b (XBT)** fork, **eCash (ECX)** with BIP300 drivechains, Testnet4, Testnet3, Signet, SHRINCSNET) and a desktop app for macOS, Windows and Linux.
 
 Keys live only on your server. The browser gets each wallet's xpub (to derive addresses and build unsigned PSBTs)
 and asks the backend to sign. It runs with an **empty `.env`**: no login, and only reachable from this machine. Set
@@ -62,13 +62,13 @@ for that signature only. The password is optional: without one the words are sto
 for nothing. Every wallet syncs in the background over one shared Electrum connection per chain.
 
 Each wallet has an account per family of networks: mainnet (Bitcoin, Blake, eCash) at `m/84'/0'/0'` and testnets (Testnet4,
-Testnet3, Signet) at `m/84'/1'/0'`, like Sparrow and Electrum. New wallets get both; a password-protected wallet from
+Testnet3, Signet, SHRINCSNET) at `m/84'/1'/0'`, like Sparrow and Electrum. New wallets get both; a password-protected wallet from
 an earlier version asks for its password once to enable testnets.
 
 ## Networks
 
-Pick the network in the navbar (top right): **Bitcoin**, **Blake**, **eCash**, **Testnet4**, **Testnet3** or
-**Signet**, one at a time. A fork's replay pairs sync along in the background (on Bitcoin, Blake and eCash too; on a
+Pick the network in the navbar (top right): **Bitcoin**, **Blake**, **eCash**, **Testnet4**, **Testnet3**,
+**Signet** or **SHRINCSNET**, one at a time. A fork's replay pairs sync along in the background (on Bitcoin, Blake and eCash too; on a
 fork, Bitcoin), so replay checks and the replay guards always have both chains.
 
 Every chain is data in [`lib/chains.ts`](lib/chains.ts): address family, colors, default sources, and features such as
@@ -89,7 +89,10 @@ Each chain can use several Electrum servers and mempool.space-compatible explore
 - **Replay** (Bitcoin ↔ Blake, eCash): analyze rebroadcasting any transaction in your history on the other chain, including
   incoming ones that spend someone else's coins, with an inputs → tx → outputs graph and the reason it works or not,
   then broadcast it
-- **Networks**: Bitcoin, Blake, eCash, Testnet4, Testnet3 and Signet from the navbar, with editable sources per chain
+- **Networks**: Bitcoin, Blake, eCash, Testnet4, Testnet3, Signet and SHRINCSNET (post-quantum signet: the wallet's own addresses there are P2MR `tb1z…`, faucet, latest P2MR txs and Tripwire status) from the navbar, with editable sources per chain
+- **P2MR on SHRINCSNET**: each address is a two-leaf tree, chosen the first time a wallet opens SHRINCSNET: *tapscript* (0xc0: secp256k1 `OP_CHECKSIG` + SHRINCS `OP_CHECKSHRINCS`) or *Delving* (0xc2 SHRINCS + 0xc4 P-521). Spend through SHRINCS stateful (65 signatures per wallet, counters reserved before signing and recovered from the chain, then stateless), SHRINCS stateless, or the ECC leaf. The SHRINCS and P-521 secrets are hashed straight from the BIP39 seed and account path (no secp256k1 key in between, so a broken xpub doesn't reveal them); a restore needs the words, passphrase and that choice. SHRINCS and P-521 Schnorr are TypeScript ports checked against SHRINCSNET's vectors (`scripts/check-shrincs.ts`)
+- **Explorer** (Apps): a mempool.space-style explorer on every chain, from its own mempool API: projected and mined
+  blocks, fees, mempool, difficulty adjustment, latest transactions, and block / tx / address pages with search
 - **Sats / BTC switch** in the navbar: every amount in the app in sats or in coins
 - **Coin control**: freeze / unfreeze, labels on coins, addresses and txs, BIP-329 export/import
 - **Receive**: next unused address with QR, gap-limit discovery (20 receive / 10 change), change on the internal chain

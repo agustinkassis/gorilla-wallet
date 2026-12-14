@@ -211,7 +211,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   const account = wallet?.accounts[family]
   // switching networks hides the previous one at once, even before the server drops it
   const snapshots = Object.fromEntries(Object.entries(wallet ? (value.all[wallet.id] ?? {}) : {}).filter(([c]) => synced.includes(c as Chain)))
-  const addresses = useMemo(() => (account ? deriveAddresses(account.xpub, family) : []), [account, family])
+  const addresses = useMemo(() => (account ? deriveAddresses(account, family) : []), [account, family])
 
   return (
     <Ctx.Provider

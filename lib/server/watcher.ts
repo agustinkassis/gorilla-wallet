@@ -26,9 +26,11 @@ const COINBASE = "0".repeat(64)
 /**
  * One chain: a single Electrum connection shared by every wallet, plus chain-wide caches
  * (raw txs, block times, fee estimates). Scripthash notifications are routed to the wallets that own them.
+ * Servers that cap subscriptions per connection (SHRINCSNET's: 100) get more connections, opened as needed.
  */
 class ChainClient {
   readonly client: Electrum
+  private spills: Promise<Electrum>[] = []
   height = 0
   fees: Fees | null = null
   readonly syncs = new Map<string, WalletSync>()
@@ -45,7 +47,7 @@ class ChainClient {
 
   constructor(
     readonly chain: Chain,
-    urls: string[],
+    private urls: string[],
     /** mempool.space-compatible APIs, tried in order; the first one is the explorer */
     readonly mempool: string[],
   ) {
@@ -70,9 +72,7 @@ class ChainClient {
           if (typeof tip?.height !== "number") return // malformed notification: servers are untrusted
           this.height = tip.height
           this.syncs.forEach((s) => s.refreshMeta())
-        } else if (method === "blockchain.scripthash.subscribe") {
-          this.routes.get(params[0] as string)?.forEach((s) => s.markDirty(params[0] as string, params[1] as string | null))
-        }
+        } else this.notify(method, params)
       },
     })
     void this.updateFees()
@@ -83,13 +83,39 @@ class ChainClient {
     return this.client.connected
   }
 
+  private notify(method: string, params: unknown[]) {
+    if (method === "blockchain.scripthash.subscribe")
+      this.routes.get(params[0] as string)?.forEach((s) => s.markDirty(params[0] as string, params[1] as string | null))
+  }
+
   /** Subscribe a wallet to a scripthash (several wallets may share one) and return its current status. */
-  subscribe(sh: string, sync: WalletSync) {
+  async subscribe(sh: string, sync: WalletSync) {
     let set = this.routes.get(sh)
     if (!set) this.routes.set(sh, (set = new Set()))
     set.add(sync)
-    return this.client.request<string | null>("blockchain.scripthash.subscribe", [sh])
+    for (let i = 0; ; i++) {
+      const client = i ? await this.spill(i - 1) : this.client
+      try {
+        return await client.request<string | null>("blockchain.scripthash.subscribe", [sh])
+      } catch (e) {
+        if (!/subscription limit/i.test((e as Error).message)) throw e
+      }
+    }
   }
+
+  /** Extra connection `i`, for subscriptions past the server's per-connection limit. On a reconnect every wallet resubscribes. */
+  private spill(i: number) {
+    return (this.spills[i] ??= new Promise<Electrum>((resolve) => {
+      let first = true
+      const client: Electrum = new Electrum(this.urls, {
+        onConnect: () => (first ? ((first = false), resolve(client)) : this.syncs.forEach((s) => s.reconnected())),
+        onDisconnect: () => {},
+        onNotify: (method, params) => this.notify(method, params),
+      })
+      this.spillClients.push(client)
+    }))
+  }
+  private spillClients: Electrum[] = []
 
   unroute(sync: WalletSync) {
     for (const set of this.routes.values()) set.delete(sync)
@@ -101,6 +127,7 @@ class ChainClient {
     const pending = [...this.syncs.values()].map((s) => s.stop())
     this.syncs.clear()
     this.client.close()
+    this.spillClients.forEach((c) => c.close())
     await Promise.allSettled([...pending, this.feeWork, ...this.txCache.values(), ...this.timeCache.values()])
   }
 
@@ -375,7 +402,7 @@ class WalletSync {
       for (let index = 0; index < want; index++) {
         if (this.stopped) return false
         if (existing.has(index)) continue
-        const { address } = deriveAddress(this.account.xpub, change, index, family)
+        const { address } = deriveAddress(this.account, change, index, family)
         const row = { address, change, index, scripthash: scriptHash(address, family) }
         // a family's chains (Bitcoin and Blake) derive the same rows for a wallet
         await db.address.upsert({ where: { walletId_address: { walletId, address } }, create: { walletId, family, ...row }, update: {} })

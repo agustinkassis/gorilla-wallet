@@ -26,10 +26,14 @@ model Wallet {
 /// A wallet's account key per family of chains (main: coin type 0', test: 1'). xpub stored with mainnet version bytes.
 model WalletAccount {
   walletId    String
-  family      String // main | test
+  family      String // main | test | regtest | shrincs
   xpub        String
   path        String
   fingerprint Int
+  /// shrincs: JSON P2mrKeys {scheme tapscript|delving, shrincs pubkey, p521 account key}, public
+  p2mr        String?
+  /// shrincs: SHRINCS stateful signatures released (the next counter): raised before any signature leaves the signer
+  shrincsUsed Int     @default(0)
 
   @@id([walletId, family])
 }

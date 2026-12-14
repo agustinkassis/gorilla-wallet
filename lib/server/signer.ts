@@ -3,8 +3,10 @@ import { db } from "@/lib/server/db"
 import { sidechains } from "@/lib/server/enforcer"
 import { SignError, signWith } from "@/lib/server/sign-core"
 import { chainFor, type ChainClient } from "@/lib/server/watcher"
-import { signingAccount } from "@/lib/server/wallets"
+import { reserveShrincs, signingAccount } from "@/lib/server/wallets"
 import { familyOf, type Chain } from "@/lib/chains"
+import { shrincsCounterOf, type P2mrMode } from "@/lib/p2mr"
+import { bytesToHex } from "@noble/hashes/utils.js"
 
 export { SignError } from "@/lib/server/sign-core"
 
@@ -13,12 +15,30 @@ export { SignError } from "@/lib/server/sign-core"
  * Prevouts come from the chain (SQLite raw-tx cache / Electrum), frozen coins from the wallet's labels, sidechain
  * slots and treasuries (deposits) from the chain's BIP300 enforcer.
  */
-export async function signPsbt(walletId: string, chain: Chain, psbt: Uint8Array, password?: unknown, sessionClient?: ChainClient) {
+export async function signPsbt(walletId: string, chain: Chain, psbt: Uint8Array, password?: unknown, sessionClient?: ChainClient, p2mrMode: unknown = "stateful") {
   if (sessionClient && sessionClient.chain !== chain) throw new Error("Signing client is on another chain")
   const [acct, client] = await Promise.all([signingAccount(walletId, familyOf(chain), password), sessionClient ?? chainFor(chain)])
   const frozen = await db.label.findMany({ where: { walletId, chain, type: "output", spendable: false }, select: { ref: true } })
+  const { p2mr, ...keys } = acct
+  if (p2mr && !["stateful", "stateless", "ecc"].includes(p2mrMode as string)) throw new SignError("Unknown P2MR signing path")
+  /** One past the highest SHRINCS counter this wallet's spends on the chain show (mempool included) */
+  const usedOnChain = async () => {
+    const sent = await db.tx.findMany({ where: { walletId, chain, amount: { lt: 0 } }, select: { txid: true } })
+    let floor = 0
+    for (const { txid } of sent) {
+      const tx = await client.getTx(txid)
+      for (let i = 0; i < tx.inputsLength; i++) {
+        const w = tx.getInput(i).finalScriptWitness
+        if (w?.length !== 3 || !bytesToHex(w[1]).includes(p2mr!.keys.shrincs)) continue
+        const counter = shrincsCounterOf(w[0])
+        if (counter !== null) floor = Math.max(floor, counter + 1)
+      }
+    }
+    return floor
+  }
   return signWith(chain, psbt, {
-    ...acct,
+    ...keys,
+    ...(p2mr && { p2mr: { ...p2mr, mode: p2mrMode as P2mrMode, reserve: async (n: number) => reserveShrincs(walletId, n, await usedOnChain()) } }),
     prevOut: async (txid, vout) => (await client.getTx(txid)).getOutput(vout),
     frozen: new Set(frozen.map((l) => l.ref)),
     sidechain: async (slot) => {

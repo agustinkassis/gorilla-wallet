@@ -81,12 +81,14 @@ export function useTxFlow(chain: Chain, onSent?: (txid: string) => void) {
           accountPath: wallet.path!,
           tipHeight: wallet.snapshots[chain]?.height ?? 0,
           parents,
+          p2mr: wallet.account?.p2mr,
         })
         setStep({ name: "review", psbt: tx.toPSBT(), plan })
       }),
     sign: (psbt: Uint8Array, password?: string) =>
       run("Signing refused", async () => {
-        const signed = await api<Signed>("/api/sign", { walletId: wallet.wallet?.id, chain, psbt: base64.encode(psbt), password })
+        const p2mr = step.name === "review" ? step.plan.p2mr : undefined
+        const signed = await api<Signed>("/api/sign", { walletId: wallet.wallet?.id, chain, psbt: base64.encode(psbt), password, p2mr })
         setStep({ name: "signed", signed })
       }),
     broadcast: (signed: Signed) =>

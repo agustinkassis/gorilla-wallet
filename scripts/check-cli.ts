@@ -19,9 +19,9 @@ async function main() {
   const launcher = resolve("bin/gorilla.mjs")
   const mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
   const account = HDKey.fromMasterSeed(mnemonicToSeedSync(mnemonic)).derive("m/84'/0'/0'")
-  const address = deriveAddress(account.publicExtendedKey, 0, 0, "main").address
+  const address = deriveAddress({ xpub: account.publicExtendedKey }, 0, 0, "main").address
   const hash = scriptHash(address, "main")
-  const destination = deriveAddress(account.publicExtendedKey, 0, 4, "main").address
+  const destination = deriveAddress({ xpub: account.publicExtendedKey }, 0, 4, "main").address
   const seedFile = join(temporary, "seed.txt")
   const passwordFile = join(temporary, "password.txt")
   const passphraseFile = join(temporary, "passphrase.txt")
