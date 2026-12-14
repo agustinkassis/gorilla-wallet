@@ -53,6 +53,7 @@ export const faucets: ModuleManifest[] = [
         { name: "coinfaucet.eu", url: "https://coinfaucet.eu/en/btc-testnet4/", gate: "captcha" },
         { name: "testnet4.dev", url: "https://faucet.testnet4.dev/", gate: "captcha" },
         { name: "testnet4.info", url: "https://testnet4.info/", gate: "login", note: "GitHub, X or Discord login; 0.1 tBTC decaying to 0.01" },
+        { name: "BitMixList", url: "https://bitmixlist.org/faucet", gate: "login", note: "Free account, no email; 0.5 tBTC4 every 10 minutes" },
       ],
     } satisfies FaucetConfig,
   },
