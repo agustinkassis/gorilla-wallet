@@ -23,7 +23,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macos-arm64, os: macos-latest }
+          # pinned, not macos-latest: that moved to macos-26, whose arm64 runners were often unavailable (jobs queued
+          # 15 min, then cancelled: "not acquired by Runner"), and the image a release builds on shouldn't move under it
+          - { name: macos-arm64, os: macos-15 }
           - { name: macos-x64, os: macos-15-intel }
           - { name: linux-x64, os: ubuntu-22.04 }
           - { name: linux-arm64, os: ubuntu-22.04-arm }
