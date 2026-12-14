@@ -5,6 +5,8 @@ import { CheckCircle2Icon, CopyIcon, ExternalLinkIcon, Loader2Icon, MousePointer
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { sha256 } from "@noble/hashes/sha2.js"
+import { utf8ToBytes } from "@noble/hashes/utils.js"
 import { http, storage, ui, useModule, wallet } from "@/lib/modules/sdk"
 import type { ModuleInit } from "@/lib/modules/types"
 import type { Faucet, FaucetConfig } from "./manifest"
@@ -18,6 +20,23 @@ const sats = (coins: string) => Math.round(Number(coins) * 1e8)
 const ago = (ms: number) => (ms < 60_000 ? "just now" : ms < 3_600_000 ? `${Math.round(ms / 60_000)} min ago` : ms < 86_400_000 ? `${Math.round(ms / 3_600_000)} h ago` : `${Math.round(ms / 86_400_000)} d ago`)
 const waitFor = (ms: number) => (ms < 3_600_000 ? `${Math.ceil(ms / 60_000)} min` : `${Math.ceil(ms / 3_600_000)} h`)
 const host = (url: string) => new URL(url).host
+/** shrincsnet's /api/info, the parts shown */
+type PowInfo = { balance_sats: number; limits: { default_sats: number; cooldown_secs: number } }
+
+/** A nonce so sha256("challenge:nonce") starts with `bits` zero bits; yields every 20k tries to keep the page live. */
+export async function solvePow(challenge: string, bits: number) {
+  for (let n = 0; ; n++) {
+    const h = sha256(utf8ToBytes(`${challenge}:${n}`))
+    let zeros = 0
+    for (const byte of h) {
+      zeros += byte ? Math.clz32(byte) - 24 : 8
+      if (byte) break
+    }
+    if (zeros >= bits) return String(n)
+    if (n % 20_000 === 0) await new Promise((r) => setTimeout(r))
+  }
+}
+
 // event handlers stamp claims with the time (a helper keeps the React compiler from reading it as render code)
 const stamp = () => Date.now()
 
@@ -42,7 +61,16 @@ function Faucets({ m }: { m: ModuleInit }) {
   useEffect(() => void storage.get<Claim[]>("history").then((h) => setHistory(h ?? [])), [])
   useEffect(() => {
     for (const f of faucets)
-      if (f.api)
+      if (f.pow)
+        http.fetch(f.pow.info).then(
+          (r) => {
+            const { balance_sats, limits } = JSON.parse(r.body) as PowInfo
+            const i = { payout_amount: String(limits.default_sats / 1e8), claim_window_hours: limits.cooldown_secs / 3600, available: balance_sats >= limits.default_sats, balance: String(balance_sats / 1e8) }
+            setInfo((all) => ({ ...all, [f.name]: i }))
+          },
+          () => {},
+        )
+      else if (f.api)
         http.fetch(f.api.info).then(
           (r) => {
             const i = (JSON.parse(r.body).faucets as (Info & { network: string })[] | undefined)?.find((x) => x.network === f.api!.network)
@@ -77,9 +105,21 @@ function Faucets({ m }: { m: ModuleInit }) {
   }, [now, m.info.height, watching?.at])
 
   const claim = async (f: Faucet) => {
-    if (!address || !f.api || !history) return
+    if (!address || !(f.api || f.pow) || !history) return
     setBusy(f.name)
     try {
+      if (f.pow) {
+        const { challenge, bits } = JSON.parse((await http.fetch(f.pow.challenge)).body) as { challenge: string; bits: number }
+        note(f.name, "Solving the faucet's proof of work…")
+        const nonce = await solvePow(challenge, bits)
+        const res = await http.fetch(f.pow.claim, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ address, challenge, nonce }) })
+        const body = JSON.parse(res.body) as { txid?: string; error?: string }
+        if (!body.txid) return note(f.name, body.error ?? `Error ${res.status}`)
+        const amount = info[f.name] && sats(info[f.name].payout_amount)
+        save([{ faucet: f.name, at: stamp(), address, status: "sent", txid: body.txid, amount }, ...history])
+        return note(f.name, `Sent ${info[f.name]?.payout_amount ?? ""} ${unit}`)
+      }
+      if (!f.api) return
       const res = await http.fetch(f.api.claim, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ network: f.api.network, address }) })
       const body = JSON.parse(res.body) as { ok: boolean; txid?: string; amount?: string; message?: string; retry_after?: number }
       if (body.ok) {
@@ -138,7 +178,7 @@ function Faucets({ m }: { m: ModuleInit }) {
               <CardHeader>
                 <CardTitle className="flex flex-wrap items-center gap-2">
                   {f.name}
-                  {f.api ? (
+                  {f.api || f.pow ? (
                     <Badge variant="outline" className="gap-1 text-emerald-600 dark:text-emerald-400">
                       <MousePointerClickIcon /> One click
                     </Badge>
@@ -148,21 +188,21 @@ function Faucets({ m }: { m: ModuleInit }) {
                 </CardTitle>
                 <CardDescription>
                   {host(f.url)}
-                  {i && ` · ${i.payout_amount} ${unit} every ${i.claim_window_hours} h · ${i.available ? `holds ${Number(i.balance).toLocaleString()} ${unit}` : "empty or paused"}`}
+                  {i && ` · ${i.payout_amount} ${unit} every ${waitFor(i.claim_window_hours * 3_600_000)} · ${i.available ? `holds ${Number(i.balance).toLocaleString()} ${unit}` : "empty or paused"}`}
                   {f.note && ` · ${f.note}`}
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-2">
                 {notes[f.name] && <p className="text-sm text-muted-foreground">{notes[f.name]}</p>}
                 <div className="flex flex-wrap gap-2">
-                  {f.api && (
+                  {(f.api || f.pow) && (
                     <Button disabled={!address || busy === f.name || wait > 0 || i?.available === false} onClick={() => claim(f)}>
                       {busy === f.name && <Loader2Icon className="animate-spin" />}
                       {wait > 0 ? `Next claim in ${waitFor(wait)}` : "Claim"}
                     </Button>
                   )}
-                  <Button variant={f.api ? "outline" : "default"} disabled={!address} onClick={() => open(f)}>
-                    <ExternalLinkIcon /> {f.api ? "Open site" : "Open faucet"}
+                  <Button variant={f.api || f.pow ? "outline" : "default"} disabled={!address} onClick={() => open(f)}>
+                    <ExternalLinkIcon /> {f.api || f.pow ? "Open site" : "Open faucet"}
                   </Button>
                 </div>
               </CardContent>

@@ -15,7 +15,11 @@ export function validateBroadcast(chain: Chain, hex: string) {
     throw new BroadcastError(`${label} transactions must use nLockTime ${replayLockTime} (replay protection)`)
   if (!replayLockTime && hasReplayLockTime(tx)) throw new BroadcastError(`nLockTime ${tx.lockTime} is eCash's replay protection: ${label} never accepts it`)
   for (let i = 0; i < tx.inputsLength; i++) {
-    const sig = tx.getInput(i).finalScriptWitness?.[0]
+    // P2WPKH (<sig> <pubkey>) carries a hash type in its last byte; a P2MR spend (<sig…> <script> <control>) does not
+    // always (SHRINCS signatures end in any byte), and SIGHASH_UNIFIED chains have no P2MR
+    const witness = tx.getInput(i).finalScriptWitness
+    const sig = witness?.length === 2 ? witness[0] : undefined
+    if (witness && witness.length !== 2 && !CHAINS[chain].unifiedSighash) continue
     const unified = !!sig && (sig[sig.length - 1] & SIGHASH_UNIFIED) !== 0
     const { unifiedSighash } = CHAINS[chain]
     if (unifiedSighash && !unified) throw new BroadcastError(`${label} transactions must be SIGHASH_UNIFIED-signed (replay protection)`)

@@ -4,5 +4,7 @@ import type { ComponentType } from "react"
 export const UIS: Record<string, () => Promise<{ default: ComponentType<{ view: string }> }>> = {
   bitfiles: () => import("./bitfiles/ui"),
   example: () => import("./example/ui"),
+  explorer: () => import("./explorer/ui"),
   faucet: () => import("./faucet/ui"),
+  shrincsnet: () => import("./shrincsnet/ui"),
 }

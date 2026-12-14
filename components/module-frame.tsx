@@ -15,6 +15,7 @@ import { TxDialog, autoCandidates, coinsOf, useTxFlow } from "@/components/tx-di
 import { useUnit } from "@/components/units"
 import { useWallet } from "@/components/wallet-provider"
 import { api } from "@/lib/api"
+import { p2mrPlan } from "@/lib/p2mr"
 import { OP_RETURN_MAX_DATA, PlanError, feeAt, planTx, type Recipient, type TxPlan } from "@/lib/tx"
 import type { ModuleInfo, ModuleManifest, ModuleView, Permission, RpcRequest, SendRequest } from "@/lib/modules/types"
 import { CHAINS, amountText, nextUnused, sumBalances } from "@/lib/wallet"
@@ -186,7 +187,7 @@ function SendRequestDialog({ module, pending, onDone }: { module: ModuleManifest
     if (speed === "custom" ? !(rate! >= 1 && rate! <= 1000) : !rate) throw new PlanError(speed === "custom" ? "Enter a fee rate of 1–1000 sat/vB" : "No fee estimate yet")
     const changeAddress = nextUnused(wallet.snapshots, 1)?.address
     if (!changeAddress) throw new PlanError("The wallet hasn't synced yet")
-    plan = planTx({ chain, recipients: req.recipients, candidates: autoCandidates(coinsOf(snap), rate!), fee: feeAt(rate!), changeAddress, data: req.data })
+    plan = planTx({ chain, recipients: req.recipients, candidates: autoCandidates(coinsOf(snap), rate!), fee: feeAt(rate!), changeAddress, data: req.data, p2mr: p2mrPlan(wallet.account, "stateful") })
   } catch (e) {
     error = (e as Error).message
   }

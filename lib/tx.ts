@@ -1,14 +1,15 @@
 // Transaction planning + PSBT building, shared by the browser (builds) and the server (re-validates).
-// All inputs are this wallet's P2WPKH coins, plus a sidechain's treasury on a BIP300 deposit.
+// All inputs are this wallet's P2WPKH coins (P2MR on SHRINCSNET, lib/p2mr), plus a sidechain's treasury on a BIP300 deposit.
 // Chain differences come from lib/chains.ts (rules, sighash, addresses).
 import { HDKey } from "@scure/bip32"
 import { Address, OutScript, Script, SigHash, Transaction, bip32Path, p2pkh, p2wpkh } from "@scure/btc-signer"
 import { secp256k1 } from "@noble/curves/secp256k1.js"
-import { base64 } from "@scure/base"
+import { base64, bech32m } from "@scure/base"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js"
 import { SIGHASH_ALL_UNIFIED, SIGHASH_UNIFIED, unifiedSighash } from "@/lib/unified-sighash"
 import { CHAINS, REPLAY_LOCKTIMES, dataCapPair, familyOf, minDataScript, networkOf, type Chain } from "@/lib/chains"
+import { p2mrAt, type P2mrKeys, type P2mrMode } from "@/lib/p2mr"
 
 export type Coin = { txid: string; vout: number; value: number; address: string; change: 0 | 1; index: number; height: number }
 /** An address, or a raw output script (module transactions). */
@@ -18,7 +19,8 @@ export type PlannedOutput = { script: Uint8Array; amount: number; address?: stri
 export type Ctip = { txid: string; vout: number; value: number }
 /** A BIP300 M5 deposit: the recipient output is the new treasury (old treasury + amount), then the address OP_RETURN. */
 export type Deposit = { slot: number; address: string; ctip: Ctip | null }
-export type TxPlan = { inputs: Coin[]; outputs: PlannedOutput[]; fee: number; vsize: number; deposit?: Deposit }
+/** `p2mr`: how SHRINCSNET coins are signed (their witness size went into the fee) */
+export type TxPlan = { inputs: Coin[]; outputs: PlannedOutput[]; fee: number; vsize: number; deposit?: Deposit; p2mr?: P2mrMode }
 /** Fee policy: total fee (sats) for a given vsize. */
 export type FeePolicy = (vsize: number) => number
 
@@ -53,11 +55,12 @@ const varintLen = (n: number) => (n < 0xfd ? 1 : n <= 0xffff ? 3 : 5)
 /**
  * vsize for `inputs` P2WPKH inputs and the given output scripts (signatures sized worst case), plus `bare` inputs
  * spent with an empty scriptSig and no witness (a BIP300 treasury: 41 bytes and its empty witness count).
+ * `witness`: witness bytes per input, for other kinds than P2WPKH (P2MR).
  */
-export function estimateVsize(inputs: number, scripts: Uint8Array[], bare = 0) {
+export function estimateVsize(inputs: number, scripts: Uint8Array[], bare = 0, witness = 108) {
   const outputs = scripts.reduce((s, sc) => s + 8 + varintLen(sc.length) + sc.length, 0)
   const base = 4 + varintLen(inputs + bare) + 41 * (inputs + bare) + varintLen(scripts.length) + outputs + 4
-  return Math.ceil((base * 4 + 2 + 108 * inputs + bare) / 4)
+  return Math.ceil((base * 4 + 2 + witness * inputs + bare) / 4)
 }
 
 /** vsize from the serialization: scure's tx.vsize refuses inputs it can't finalize, like a treasury's empty scriptSig. */
@@ -147,9 +150,19 @@ export function depositOf(chain: Chain, tx: Transaction) {
 /** What a plan pays out: recipients, minus the old treasury a deposit just carries over. */
 export const sentBy = (plan: TxPlan) => plan.outputs.filter((o) => o.kind === "recipient").reduce((s, o) => s + o.amount, 0) - (plan.deposit?.ctip?.value ?? 0)
 
+/** P2MR (witness v2): OP_2 <32-byte Merkle root>, bech32m. Only on chains that define it (`p2mr`). */
+const p2mrScript = (address: string, chain: Chain) => {
+  const { prefix, words } = bech32m.decode(address as `${string}1${string}`)
+  const program = bech32m.fromWords(words.slice(1))
+  if (!CHAINS[chain].p2mr || prefix !== networkOf(familyOf(chain)).bech32 || words[0] !== 2 || program.length !== 32) throw new Error("not P2MR")
+  return Uint8Array.of(0x52, 0x20, ...program)
+}
+const isP2mr = (script: Uint8Array) => script.length === 34 && script[0] === 0x52 && script[1] === 0x20
+
 export function scriptFor(address: string, chain: Chain) {
   try {
-    return OutScript.encode(Address(networkOf(familyOf(chain))).decode(address.trim()))
+    const text = address.trim()
+    return /^[a-z]+1z/i.test(text) ? p2mrScript(text.toLowerCase(), chain) : OutScript.encode(Address(networkOf(familyOf(chain))).decode(text))
   } catch {
     throw new PlanError(`Invalid ${CHAINS[chain].label} address: ${address || "(empty)"}`)
   }
@@ -157,6 +170,7 @@ export function scriptFor(address: string, chain: Chain) {
 
 export const addressFor = (script: Uint8Array, chain: Chain) => {
   try {
+    if (CHAINS[chain].p2mr && isP2mr(script)) return bech32m.encode(networkOf(familyOf(chain)).bech32, [2, ...bech32m.toWords(script.slice(2))])
     return Address(networkOf(familyOf(chain))).encode(OutScript.decode(script))
   } catch {
     return undefined
@@ -187,6 +201,8 @@ export function planTx(o: {
   data?: Uint8Array
   guard?: { coins: Coin[]; pair: Chain }
   deposit?: { ctip: Ctip | null }
+  /** SHRINCSNET: the signing path and its witness bytes per input (lib/p2mr p2mrWitnessSize) */
+  p2mr?: { mode: P2mrMode; witness: number }
 }): TxPlan {
   if (!o.recipients.length && !o.data) throw new PlanError("Add a recipient")
   if (o.data && (CHAINS[o.chain].maxDataScript === false || CHAINS[o.chain].noDataOutputs))
@@ -199,7 +215,8 @@ export function planTx(o: {
     return { ...r, script, address: r.address ?? addressFor(script, o.chain) }
   })
   const dataScript = dest ? depositDataScript(dest.address) : o.data ? opReturnScript(o.data, o.chain) : null
-  const vsizeFor = (inputs: number, scripts: Uint8Array[]) => estimateVsize(inputs, scripts, deposit?.ctip ? 1 : 0)
+  const witness = o.p2mr?.witness ?? 108
+  const vsizeFor = (inputs: number, scripts: Uint8Array[]) => estimateVsize(inputs, scripts, deposit?.ctip ? 1 : 0, witness)
   for (const s of [...recipients.map((r) => r.script), ...(dataScript ? [dataScript] : [])]) {
     const err = outputRuleError(o.chain, s)
     if (err) throw new PlanError(err)
@@ -224,6 +241,7 @@ export function planTx(o: {
   // deposit: the treasury input carries its value into the new treasury output (amounts above are just the deposit)
   const finish = (plan: TxPlan): TxPlan => {
     const ctip = deposit?.ctip
+    if (o.p2mr) plan = { ...plan, p2mr: o.p2mr.mode }
     if (!deposit) return guard(plan)
     const outputs = ctip ? plan.outputs.map((out) => (out.kind === "recipient" ? { ...out, amount: out.amount + ctip.value } : out)) : plan.outputs
     return guard({ ...plan, outputs, deposit })
@@ -255,7 +273,7 @@ export function planTx(o: {
     return s + r.amount
   }, 0)
   checkDust(outputs(recipients.map((r) => r.amount), 0))
-  const changeCost = (v: number) => o.fee(v + 8 + 1 + changeScript.length) - o.fee(v) + o.fee(INPUT_VSIZE)
+  const changeCost = (v: number) => o.fee(v + 8 + 1 + changeScript.length) - o.fee(v) + o.fee(Math.ceil((41 * 4 + witness) / 4))
 
   const tryCoins = (inputs: Coin[]): (TxPlan & { excess: number }) | null => {
     const total = sum(inputs)
@@ -325,7 +343,7 @@ export const hasReplayLockTime = (tx: Transaction, lock?: number) =>
  */
 export function buildPsbt(
   plan: TxPlan,
-  ctx: { chain: Chain; xpub: string; fingerprint: number; accountPath: string; tipHeight: number; parents?: Record<string, string> },
+  ctx: { chain: Chain; xpub: string; fingerprint: number; accountPath: string; tipHeight: number; parents?: Record<string, string>; p2mr?: P2mrKeys },
 ) {
   const account = HDKey.fromExtendedKey(ctx.xpub)
   const sighashType = CHAINS[ctx.chain].unifiedSighash ? SIGHASH_ALL_UNIFIED : SigHash.ALL
@@ -343,10 +361,11 @@ export function buildPsbt(
       txid: coin.txid,
       index: coin.vout,
       sequence: RBF_SEQUENCE,
-      witnessUtxo: { script: p2wpkh(publicKey).script, amount: BigInt(coin.value) },
+      witnessUtxo: { script: ctx.p2mr ? p2mrAt(ctx.p2mr, ctx.xpub, coin.change, coin.index).script : p2wpkh(publicKey).script, amount: BigInt(coin.value) },
       ...(parent ? { nonWitnessUtxo: hexToBytes(parent) } : {}),
+      // P2MR coins too: the path tells the signer which address's keys
       bip32Derivation: [[publicKey, { fingerprint: ctx.fingerprint, path: bip32Path(`${ctx.accountPath}/${coin.change}/${coin.index}`) }]],
-      sighashType,
+      ...(!ctx.p2mr && { sighashType }),
     })
   }
   for (const out of plan.deposit ? plan.outputs : shuffle(plan.outputs)) tx.addOutput({ script: out.script, amount: BigInt(out.amount) })

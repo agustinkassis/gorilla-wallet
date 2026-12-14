@@ -17,7 +17,7 @@ export default function ModuleLayout({ children }: { children: React.ReactNode }
         {/* Next's bootstrap reads document.cookie, which throws in an opaque-origin document */}
         <script dangerouslySetInnerHTML={{ __html: `Object.defineProperty(Document.prototype,"cookie",{get:()=>"",set:()=>{}})` }} />
       </head>
-      <body className="bg-transparent! before:hidden after:hidden">{children}</body>
+      <body data-module-frame className="bg-transparent! before:hidden after:hidden">{children}</body>
     </html>
   )
 }

@@ -1,10 +1,13 @@
 import "server-only"
-import { secp256k1 } from "@noble/curves/secp256k1.js"
+import { schnorr, secp256k1 } from "@noble/curves/secp256k1.js"
 import { bytesToHex, concatBytes } from "@noble/hashes/utils.js"
 import { SigHash, Transaction, bip32Path, p2pkh, p2wpkh } from "@scure/btc-signer"
 import { PlanError, depositOf, drivechainScript, hasReplayLockTime, outputRuleError, vsizeOf, type Ctip } from "@/lib/tx"
 import { SIGHASH_ALL_UNIFIED, unifiedSighash } from "@/lib/unified-sighash"
 import { CHAINS, type Chain } from "@/lib/chains"
+import { p2mrAt, p2mrSighash, type P2mrKeys, type P2mrMode } from "@/lib/p2mr"
+import * as p521 from "@/lib/p521"
+import * as shrincs from "@/lib/shrincs"
 
 export class SignError extends Error {}
 
@@ -20,6 +23,17 @@ export type SignContext = {
   frozen: Set<string>
   /** BIP300 sidechain `slot` from the enforcer: null when it isn't active, `ctip` null before its first deposit */
   sidechain?: (slot: number) => Promise<{ ctip: Ctip | null } | null>
+  /** SHRINCSNET: the account's P2MR keys, secrets, the signing path, and the SHRINCS counter */
+  p2mr?: {
+    keys: P2mrKeys
+    xpub: string
+    chainCode: Uint8Array
+    shrincsSecret: () => Uint8Array
+    p521Secret: () => Uint8Array
+    mode: P2mrMode
+    /** reserve `n` stateful counters, durably, before any signature leaves: returns the first */
+    reserve: (n: number) => Promise<number>
+  }
 }
 
 /**
@@ -27,6 +41,8 @@ export type SignContext = {
  * (checked against the real parent tx, not the PSBT's claims) and not frozen.
  * BIP143 SIGHASH_ALL, or SIGHASH_UNIFIED (0x21) on chains that use it (Blake): chains without it reject those
  * signatures (replay protection). eCash transactions must carry its replay-protection nLockTime.
+ * SHRINCSNET coins are P2MR (lib/p2mr): spent through the SHRINCS leaf (stateful: counters reserved first, never reused;
+ * past the last one, or on request, stateless) or the ECC one (secp256k1 or P-521, by the wallet's scheme).
  * A BIP300 deposit (M5) may also spend its sidechain's current treasury, unsigned: the slot must be active (an inactive
  * slot's OP_DRIVECHAIN output is anyone-can-spend), and the new treasury must hold the old one plus the deposit.
  */
@@ -68,8 +84,10 @@ export async function signWith(chain: Chain, psbt: Uint8Array, ctx: SignContext)
 
   const { fingerprint, frozen } = ctx
   const prefix = bip32Path(ctx.accountPath)
+  const p2mr = CHAINS[chain].p2mr ? ctx.p2mr : undefined
+  if (CHAINS[chain].p2mr && !p2mr) throw new SignError(`This wallet has no P2MR keys for ${CHAINS[chain].label}`)
 
-  const keys: { i: number; privateKey: Uint8Array; publicKey: Uint8Array }[] = []
+  const keys: { i: number; change: number; index: number; privateKey: Uint8Array; publicKey: Uint8Array }[] = []
   const spent: { amount: bigint; script: Uint8Array }[] = []
   for (let i = 0; i < tx.inputsLength; i++) {
     const input = tx.getInput(i)
@@ -93,8 +111,9 @@ export async function signWith(chain: Chain, psbt: Uint8Array, ctx: SignContext)
       derivation[prefix.length] <= 1 &&
       derivation[prefix.length + 1] < 0x80000000
     if (!ok) throw new SignError("Input is not from this wallet")
-    const key = ctx.keyFor(derivation[prefix.length], derivation[prefix.length + 1])
-    const script = p2wpkh(key.publicKey).script
+    const [change, index] = [derivation[prefix.length], derivation[prefix.length + 1]]
+    const key = ctx.keyFor(change, index)
+    const script = p2mr ? p2mrAt(p2mr.keys, p2mr.xpub, change, index).script : p2wpkh(key.publicKey).script
     let prev
     try {
       prev = await ctx.prevOut(txid, input.index)
@@ -104,7 +123,7 @@ export async function signWith(chain: Chain, psbt: Uint8Array, ctx: SignContext)
     if (!prev.script || prev.amount === undefined || !equalBytes(prev.script, script)) throw new SignError("Input does not belong to this wallet")
     if (!input.witnessUtxo || input.witnessUtxo.amount !== prev.amount || !equalBytes(input.witnessUtxo.script, script))
       throw new SignError("Input amount or script does not match the chain")
-    keys.push({ i, ...key })
+    keys.push({ i, change, index, ...key })
     spent.push({ amount: prev.amount, script })
   }
   if (deposit) {
@@ -115,7 +134,41 @@ export async function signWith(chain: Chain, psbt: Uint8Array, ctx: SignContext)
   const fee = spent.reduce((s, o) => s + o.amount, treasury ?? 0n) - outSum
   if (fee <= 0n) throw new SignError("Outputs exceed inputs")
 
-  if (!CHAINS[chain].unifiedSighash) {
+  const unsignedTx = () => ({
+    version: tx.version,
+    lockTime: tx.lockTime,
+    inputs: Array.from({ length: tx.inputsLength }, (_, i) => {
+      const inp = tx.getInput(i)
+      return { txid: inp.txid!, index: inp.index!, sequence: inp.sequence ?? 0xffffffff }
+    }),
+    outputs: Array.from({ length: tx.outputsLength }, (_, i) => ({ amount: tx.getOutput(i).amount!, script: tx.getOutput(i).script! })),
+  })
+
+  if (p2mr) {
+    const unsigned = unsignedTx()
+    const { mode, keys: p2mrKeys } = p2mr
+    const sk = mode === "ecc" ? null : p2mr.shrincsSecret()
+    const p521Account = mode === "ecc" && p2mrKeys.scheme === "delving" ? p2mr.p521Secret() : null
+    // after every check above: a reserved counter is never handed out again, even if this signature is never used
+    const first = mode === "stateful" ? await p2mr.reserve(keys.length) : null
+    keys.forEach(({ i, change, index, privateKey }, n) => {
+      const tree = p2mrAt(p2mrKeys, p2mr.xpub, change, index)
+      const leaf = mode === "ecc" ? tree.ecc : tree.pqc
+      const msg = p2mrSighash(unsigned, i, spent, leaf)
+      let sig: Uint8Array
+      if (mode === "ecc" && p521Account) {
+        sig = p521.sign(p521.childSecret(p521Account, p2mr.chainCode, change, index), msg) // self-checked
+      } else if (mode === "ecc") {
+        sig = schnorr.sign(msg, privateKey, crypto.getRandomValues(new Uint8Array(32)))
+        if (!schnorr.verify(sig, msg, leaf.script.slice(1, 33))) throw new SignError("Signature self-check failed")
+      } else {
+        sig = shrincs.sign(msg, leaf.ctx!, sk!, first === null ? null : first + n)
+        if (!shrincs.verify(msg, sig, leaf.ctx!, shrincs.publicKeyOf(sk!))) throw new SignError("SHRINCS signature self-check failed")
+        if (leaf.hashType) sig = concatBytes(sig, Uint8Array.of(leaf.hashType))
+      }
+      tx.updateInput(i, { finalScriptWitness: [sig, leaf.script, leaf.control] }, true)
+    })
+  } else if (!CHAINS[chain].unifiedSighash) {
     for (const { i, privateKey } of keys) {
       const declared = tx.getInput(i).sighashType
       if (declared !== undefined && declared !== SigHash.ALL) throw new SignError(`${CHAINS[chain].label} inputs must use SIGHASH_ALL`)
@@ -123,15 +176,7 @@ export async function signWith(chain: Chain, psbt: Uint8Array, ctx: SignContext)
       tx.finalizeIdx(i) // ours only: the treasury stays as it is
     }
   } else {
-    const unsigned = {
-      version: tx.version,
-      lockTime: tx.lockTime,
-      inputs: Array.from({ length: tx.inputsLength }, (_, i) => {
-        const inp = tx.getInput(i)
-        return { txid: inp.txid!, index: inp.index!, sequence: inp.sequence ?? 0xffffffff }
-      }),
-      outputs: Array.from({ length: tx.outputsLength }, (_, i) => ({ amount: tx.getOutput(i).amount!, script: tx.getOutput(i).script! })),
-    }
+    const unsigned = unsignedTx()
     for (const { i, privateKey, publicKey } of keys) {
       const hash = unifiedSighash(unsigned, i, spent, SIGHASH_ALL_UNIFIED, 1, p2pkh(publicKey).script)
       const der = secp256k1.sign(hash, privateKey, { prehash: false, lowS: true, format: "der" })

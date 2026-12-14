@@ -189,6 +189,9 @@
   [data-slot="table-body"] > tr:nth-child(5) { animation-delay: 120ms; }
   [data-slot="table-body"] > tr:nth-child(6) { animation-delay: 150ms; }
   [data-slot="table-body"] > tr:nth-child(n + 7) { animation-delay: 180ms; }
+  /* module frames: the wallet already animates the frame; inside, a frame that isn't painting (hidden, background,
+     off-screen) never runs the animation and its `both` fill leaves the content at opacity 0, a blank page */
+  [data-module-frame] [data-slot] { animation: none; }
 
   @media (prefers-reduced-motion: reduce) {
     *,

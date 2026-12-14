@@ -1,6 +1,7 @@
 import "server-only"
 import { randomUUID } from "node:crypto"
 import { HDKey } from "@scure/bip32"
+import { bytesToHex } from "@noble/hashes/utils.js"
 import { mnemonicToSeedSync, validateMnemonic } from "@scure/bip39"
 import { wordlist } from "@scure/bip39/wordlists/english.js"
 import { FAMILIES, familyPath, type Family } from "@/lib/chains"
@@ -9,6 +10,9 @@ import { accountDescriptors } from "@/lib/descriptors"
 import { db } from "@/lib/server/db"
 import { isLocked, seal, unseal } from "@/lib/server/secret"
 import { DERIVATION_PATH, parseAccountKey, type Account, type WalletInfo, type WalletKind } from "@/lib/wallet"
+import { p521AccountSecret, shrincsSeed, SHRINCS_STRUCTURE, P2MR_SCHEMES, type P2mrKeys, type P2mrScheme } from "@/lib/p2mr"
+import { accountPublic } from "@/lib/p521"
+import { keygen } from "@/lib/shrincs"
 
 export const ENV_WALLET_ID = "env"
 
@@ -21,21 +25,37 @@ export class WatchOnlyError extends WalletError {
 
 const normalizeMnemonic = (m: string) => m.trim().toLowerCase().split(/\s+/).join(" ")
 const FAMILY_IDS = Object.keys(FAMILIES) as Family[]
-const DEFAULT_PATH: Record<Family, string> = { main: "m/84'/0'/0'", test: "m/84'/1'/0'", regtest: "m/84'/1'/0'" }
+/** Families every wallet gets on its own. SHRINCSNET waits until the user picks its P2MR leaves (see enableShrincs). */
+const AUTO_FAMILIES: Family[] = FAMILY_IDS.filter((f) => f !== "shrincs")
+const DEFAULT_PATH: Record<Family, string> = { main: "m/84'/0'/0'", test: "m/84'/1'/0'", regtest: "m/84'/1'/0'", shrincs: "m/84'/1'/0'" }
 
-const masterKey = (mnemonic: string, passphrase: string) => HDKey.fromMasterSeed(mnemonicToSeedSync(mnemonic, passphrase))
-const accountAt = (master: HDKey, path: string): Account => ({ xpub: master.derive(path).publicExtendedKey, path, fingerprint: master.fingerprint })
+/** The BIP 39 seed and its BIP 32 master key: SHRINCS and P-521 secrets come from the seed itself (see lib/p2mr). */
+type Root = { seed: Uint8Array; master: HDKey }
+const rootOf = (mnemonic: string, passphrase: string): Root => {
+  const seed = mnemonicToSeedSync(mnemonic, passphrase)
+  return { seed, master: HDKey.fromMasterSeed(seed) }
+}
+/** P2MR public keys of a SHRINCSNET account (SHRINCS keygen: about half a second). */
+function p2mrKeys(seed: Uint8Array, path: string, scheme: P2mrScheme): P2mrKeys {
+  const shrincs = bytesToHex(keygen(shrincsSeed(seed, path), SHRINCS_STRUCTURE).publicKey)
+  return scheme === "delving" ? { scheme, shrincs, p521: bytesToHex(accountPublic(p521AccountSecret(seed, path))) } : { scheme, shrincs }
+}
+/** An account's row: SHRINCSNET's also carries its P2MR keys, as JSON. */
+function accountAt({ seed, master }: Root, path: string, family: Family, scheme: P2mrScheme) {
+  const account = master.derive(path)
+  return { family, xpub: account.publicExtendedKey, path, fingerprint: master.fingerprint, ...(family === "shrincs" && { p2mr: JSON.stringify(p2mrKeys(seed, path, scheme)) }) }
+}
 /** Accounts for `families`, from one account path on `pathFamily` (the coin type follows each family). */
-const accountsFor = (master: HDKey, path: string, pathFamily: Family, families = FAMILY_IDS) =>
-  families.map((family) => ({ family, ...accountAt(master, family === pathFamily ? path : familyPath(path, family)) }))
+const accountsFor = (root: Root, path: string, pathFamily: Family, families = AUTO_FAMILIES, scheme: P2mrScheme = "tapscript") =>
+  families.map((family) => accountAt(root, family === pathFamily ? path : familyPath(path, family), family, scheme))
 
 // The .env seed (optional). Derived once; never written to the database.
-let envCache: { master: HDKey; accounts: (Account & { family: Family })[] } | null | undefined
+let envCache: (Root & { accounts: ReturnType<typeof accountsFor> }) | null | undefined
 function envSeed() {
   if (envCache !== undefined) return envCache
   const mnemonic = config.seedPhrase && normalizeMnemonic(config.seedPhrase)
-  const master = mnemonic && validateMnemonic(mnemonic, wordlist) ? masterKey(mnemonic, "") : null
-  envCache = master ? { master, accounts: accountsFor(master, config.derivationPath, "main") } : null
+  const root = mnemonic && validateMnemonic(mnemonic, wordlist) ? rootOf(mnemonic, "") : null
+  envCache = root ? { ...root, accounts: accountsFor(root, config.derivationPath, "main") } : null
   return envCache
 }
 
@@ -62,9 +82,9 @@ const info = (w: Row, accounts: Accounts): WalletInfo => ({
 
 async function loadAccounts() {
   const byWallet = new Map<string, Accounts>()
-  for (const { walletId, family, xpub, path, fingerprint } of await db.walletAccount.findMany()) {
+  for (const { walletId, family, xpub, path, fingerprint, p2mr, shrincsUsed } of await db.walletAccount.findMany()) {
     if (!byWallet.has(walletId)) byWallet.set(walletId, {})
-    byWallet.get(walletId)![family as Family] = { xpub, path, fingerprint }
+    byWallet.get(walletId)![family as Family] = { xpub, path, fingerprint, ...(p2mr && { p2mr: JSON.parse(p2mr) as P2mrKeys, shrincsUsed }) }
   }
   return byWallet
 }
@@ -75,11 +95,14 @@ async function syncEnvWallet() {
   if (!env) return
   const have = await db.walletAccount.findMany({ where: { walletId: ENV_WALLET_ID } })
   const want = (f: string) => env.accounts.find((a) => a.family === f)
-  if (have.length === env.accounts.length && have.every((a) => a.xpub === want(a.family)?.xpub && a.path === want(a.family)?.path)) return
-  if (have.some((a) => a.xpub !== want(a.family)?.xpub)) await wipeCache(ENV_WALLET_ID)
+  // the SHRINCSNET account, once enabled, is kept: its P2MR leaves were the user's choice (and it counts SHRINCS signatures)
+  const auto = have.filter((a) => a.family !== "shrincs")
+  if (auto.length === env.accounts.length && auto.every((a) => a.xpub === want(a.family)?.xpub && a.path === want(a.family)?.path)) return
+  const reseeded = have.some((a) => a.xpub !== env.master.derive(a.path).publicExtendedKey)
+  if (reseeded) await wipeCache(ENV_WALLET_ID)
   await db.$transaction([
     db.wallet.upsert({ where: { id: ENV_WALLET_ID }, create: { id: ENV_WALLET_ID, name: "Default wallet", kind: "env" }, update: {} }),
-    db.walletAccount.deleteMany({ where: { walletId: ENV_WALLET_ID } }),
+    db.walletAccount.deleteMany({ where: { walletId: ENV_WALLET_ID, ...(!reseeded && { family: { not: "shrincs" } }) } }),
     db.walletAccount.createMany({ data: env.accounts.map((a) => ({ walletId: ENV_WALLET_ID, ...a })) }),
   ])
 }
@@ -94,12 +117,12 @@ const wipeCache = (walletId: string) =>
   ])
 
 /** A software wallet's missing family accounts, derived from its seed (unsealed with `password` for this call only). */
-async function addMissingAccounts(w: Row, accounts: Accounts, password: string) {
+async function addMissingAccounts(w: Row, accounts: Accounts, password: string, families = AUTO_FAMILIES, scheme?: P2mrScheme) {
   const [refFamily, ref] = (Object.entries(accounts)[0] ?? ["main", { path: DEFAULT_PATH.main }]) as [Family, Pick<Account, "path">]
-  const missing = FAMILY_IDS.filter((f) => !accounts[f])
+  const missing = families.filter((f) => !accounts[f])
   if (!missing.length) return
   const { mnemonic, passphrase } = JSON.parse(await unseal(w.encSeed!, password)) as { mnemonic: string; passphrase: string }
-  const data = accountsFor(masterKey(mnemonic, passphrase), ref.path, refFamily, missing).map((a) => ({ walletId: w.id, ...a }))
+  const data = accountsFor(rootOf(mnemonic, passphrase), ref.path, refFamily, missing, scheme).map((a) => ({ walletId: w.id, ...a }))
   await db.walletAccount.createMany({ data })
 }
 
@@ -110,7 +133,7 @@ async function addMissingAccounts(w: Row, accounts: Accounts, password: string) 
 export async function listWallets(): Promise<WalletInfo[]> {
   await syncEnvWallet()
   const [rows, accounts] = await Promise.all([db.wallet.findMany({ orderBy: { createdAt: "asc" } }), loadAccounts()])
-  const open = rows.filter((w) => w.kind === "seed" && !isLocked(w.encSeed!) && FAMILY_IDS.some((f) => !accounts.get(w.id)?.[f]))
+  const open = rows.filter((w) => w.kind === "seed" && !isLocked(w.encSeed!) && AUTO_FAMILIES.some((f) => !accounts.get(w.id)?.[f]))
   if (open.length) {
     for (const w of open) await addMissingAccounts(w, accounts.get(w.id) ?? {}, "")
     return listWallets()
@@ -154,7 +177,7 @@ export async function createSeedWallet(o: { name: unknown; mnemonic: unknown; pa
   const password = o.password ?? ""
   if (typeof password !== "string" || (password && password.length < 8)) throw new WalletError("Wallet password must be at least 8 characters, or none")
   const id = randomUUID()
-  const accounts = accountsFor(masterKey(mnemonic, passphrase), path, family)
+  const accounts = accountsFor(rootOf(mnemonic, passphrase), path, family)
   await db.$transaction([
     db.wallet.create({
       data: { id, name, kind: "seed", passphrase: !!passphrase, encSeed: await seal(JSON.stringify({ mnemonic, passphrase }), password) },
@@ -165,12 +188,33 @@ export async function createSeedWallet(o: { name: unknown; mnemonic: unknown; pa
   return getWallet(id)
 }
 
-/** Enable a password-protected software wallet on the families it lacks (wallets created before testnets existed). */
-export async function unlockAccounts(id: unknown, password: unknown) {
+/**
+ * Enable a password-protected software wallet on the families it lacks (wallets created before testnets existed).
+ * SHRINCSNET (`family` "shrincs") is enabled on its own, with the P2MR leaves the user picked (`p2mr`).
+ */
+export async function unlockAccounts(id: unknown, password: unknown, family?: unknown, p2mr?: unknown) {
   const w = await getWallet(id)
+  if (family === "shrincs") return enableShrincs(w, password, p2mr)
   if (w.kind !== "seed") throw new WalletError("Only software wallets derive more accounts: import a tpub/vpub as a watch-only wallet instead")
   if (typeof password !== "string") throw new WalletError("Enter the wallet password")
   await addMissingAccounts((await db.wallet.findUniqueOrThrow({ where: { id: w.id } })) as Row, w.accounts, password)
+  changed()
+  return getWallet(w.id)
+}
+
+/** A wallet's SHRINCSNET account, with the P2MR leaves the user chose: fixed for good, its addresses depend on it. */
+async function enableShrincs(w: WalletInfo, password: unknown, p2mr: unknown) {
+  if (typeof p2mr !== "string" || !Object.hasOwn(P2MR_SCHEMES, p2mr)) throw new WalletError("Unknown P2MR scheme: choose tapscript (HashCover) or delving")
+  const scheme = p2mr as P2mrScheme
+  if (w.accounts.shrincs) return w
+  if (w.kind === "env") {
+    const env = envSeed()!
+    const [account] = accountsFor(env, config.derivationPath, "main", ["shrincs"], scheme)
+    await db.walletAccount.create({ data: { walletId: w.id, ...account } })
+  } else if (w.kind === "seed") {
+    if (typeof password !== "string") throw new WalletError("Enter the wallet password")
+    await addMissingAccounts((await db.wallet.findUniqueOrThrow({ where: { id: w.id } })) as Row, w.accounts, password, ["shrincs"], scheme)
+  } else throw new WalletError("Only wallets with recovery words derive a SHRINCSNET account")
   changed()
   return getWallet(w.id)
 }
@@ -243,15 +287,16 @@ export async function signingAccount(id: unknown, family: Family, password?: unk
   if (w.kind === "watch") throw new WatchOnlyError()
   const account = w.accounts[family]
   if (!account) throw new WalletError(`This wallet isn't enabled on ${FAMILIES[family].label} yet`)
-  let acct: HDKey
-  if (w.kind === "env") acct = envSeed()!.master.derive(account.path)
+  let root: Root
+  if (w.kind === "env") root = envSeed()!
   else {
     const pw = typeof password === "string" ? password : ""
     if (w.needsPassword && !pw) throw new WalletError("Enter the wallet password to sign")
     const row = await db.wallet.findUniqueOrThrow({ where: { id: w.id } })
     const { mnemonic, passphrase } = JSON.parse(await unseal(row.encSeed!, pw)) as { mnemonic: string; passphrase: string }
-    acct = masterKey(mnemonic, passphrase).derive(account.path)
+    root = rootOf(mnemonic, passphrase)
   }
+  const acct = root.master.derive(account.path)
   return {
     fingerprint: account.fingerprint,
     accountPath: account.path,
@@ -259,7 +304,34 @@ export async function signingAccount(id: unknown, family: Family, password?: unk
       const k = acct.deriveChild(change).deriveChild(index)
       return { privateKey: k.privateKey!, publicKey: k.publicKey! }
     },
+    ...(account.p2mr && {
+      p2mr: {
+        keys: account.p2mr,
+        xpub: account.xpub,
+        chainCode: acct.chainCode!,
+        /** SHRINCS secret key (regenerated: about half a second) */
+        shrincsSecret: () => keygen(shrincsSeed(root.seed, account.path), SHRINCS_STRUCTURE).secretKey,
+        p521Secret: () => p521AccountSecret(root.seed, account.path),
+      },
+    }),
   }
+}
+
+/**
+ * Reserve `n` SHRINCS stateful counters of a wallet's SHRINCSNET account, at least `floor` (counters its spends on the
+ * chain already used: a restored seed starts over in a fresh database). Committed before any signature is made.
+ */
+export async function reserveShrincs(walletId: string, n: number, floor: number) {
+  const where = { walletId_family: { walletId, family: "shrincs" } }
+  const start = await db.$transaction(async (tx) => {
+    // the write takes SQLite's lock before the read: two signers can't get the same counters
+    const row = await tx.walletAccount.update({ where, data: { shrincsUsed: { increment: 0 } } })
+    const start = Math.max(row.shrincsUsed, floor)
+    await tx.walletAccount.update({ where, data: { shrincsUsed: start + n } })
+    return start
+  })
+  changed()
+  return start
 }
 
 /** Recovery material is only returned by an explicit export call, never by wallet metadata. */
@@ -284,5 +356,6 @@ export async function exportDescriptors(id: unknown, family: Family) {
   const wallet = await getWallet(id)
   const account = wallet.accounts[family]
   if (!account) throw new WalletError(`This wallet isn't enabled on ${FAMILIES[family].label} yet`)
+  if (account.p2mr) throw new WalletError("P2MR accounts have no output descriptor other wallets read yet")
   return accountDescriptors(account, family)
 }

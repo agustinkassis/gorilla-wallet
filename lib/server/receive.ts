@@ -24,7 +24,7 @@ export async function receiveAddress(id: unknown, chain: Chain, options: { reado
     let address: string
     do {
       if (index >= 0x80000000) throw new WalletError("Receive address range exhausted")
-      address = deriveAddress(account.xpub, 0, index, family).address
+      address = deriveAddress(account, 0, index, family).address
       if (!used.has(address)) break
       index++
     } while (true)

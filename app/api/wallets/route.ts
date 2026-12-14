@@ -5,7 +5,8 @@ import { WalletError, createSeedWallet, deleteWallet, importWatchWallet, renameW
 
 /**
  * POST {action, ...}
- *   seed   {name, mnemonic, passphrase?, path?, password?, family?} → new software wallet, an account per family
+ *   seed   {name, mnemonic, passphrase?, path?, password?, family?, p2mr?} → new software wallet, an account per family
+ *          (p2mr: SHRINCSNET leaves, tapscript | delving)
  *   watch  {name, xpub, path?, fingerprint?}             → watch-only wallet (xpub/zpub mainnet, tpub/vpub testnet); xpub may be
  *                                                         a descriptor / [fingerprint/path]xpub, which fills fingerprint and path
  *   fingerprint {id, fingerprint}                        → set a watch-only wallet's master fingerprint
@@ -28,7 +29,7 @@ export async function POST(req: Request) {
         family: body.family,
       })
     else if (body.action === "watch") result = await importWatchWallet({ name: body.name, xpub: body.xpub, path: body.path, fingerprint: body.fingerprint })
-    else if (body.action === "unlock") result = await unlockAccounts(body.id, body.password)
+    else if (body.action === "unlock") result = await unlockAccounts(body.id, body.password, body.family, body.p2mr)
     else if (body.action === "fingerprint") await setFingerprint(body.id, body.fingerprint)
     else if (body.action === "rename") await renameWallet(body.id, body.name)
     else if (body.action === "delete") await deleteWallet(body.id)

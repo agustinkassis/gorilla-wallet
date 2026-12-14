@@ -9,10 +9,15 @@ import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js"
 import { finalizeEvent, generateSecretKey, getPublicKey, nip98 } from "nostr-tools"
 import { CHAINS, familyPath, minDataScript, replayPairs, syncedChains } from "../lib/chains"
-import { amountInput, deriveAddresses, displayXpub, formatAmount, nextUnused, normalizeXpub, parseAccountKey, parseAmount, parseCoins, scriptHash, txEvents, type Snapshot, type Tx } from "../lib/wallet"
+import { addressScript, amountInput, deriveAddress, deriveAddresses, displayXpub, formatAmount, nextUnused, normalizeXpub, parseAccountKey, parseAmount, parseCoins, scriptHash, txEvents, type Snapshot, type Tx } from "../lib/wallet"
 import { db } from "../lib/server/db"
 import { WrongPasswordError, isLocked, seal, unseal } from "../lib/server/secret"
-import { createSeedWallet, deleteWallet, importWatchWallet, listWallets, setFingerprint, signingAccount, unlockAccounts } from "../lib/server/wallets"
+import { createSeedWallet, deleteWallet, importWatchWallet, listWallets, reserveShrincs, setFingerprint, signingAccount, unlockAccounts } from "../lib/server/wallets"
+import { checkShrincs } from "./check-shrincs"
+import { p2mrAt, p2mrPlan, p2mrSighash, p521AccountSecret, shrincsCounterOf, shrincsSeed, SHRINCS_STRUCTURE, type P2mrKeys } from "../lib/p2mr"
+import { accountPublic, verify as verifyP521 } from "../lib/p521"
+import { keygen as keygenShrincs, verify as verifyShrincs } from "../lib/shrincs"
+import { schnorr as secp256k1Schnorr } from "@noble/curves/secp256k1.js"
 import {
   addressFor,
   buildPsbt,
@@ -66,15 +71,15 @@ const throws = async (fn: () => unknown, re: RegExp) => {
   const master = HDKey.fromMasterSeed(mnemonicToSeedSync(mnemonic))
   const account = master.derive("m/84'/0'/0'")
   const xpub = account.publicExtendedKey
-  assert.deepEqual(deriveAddresses(xpub, "main", 2), ["bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu", "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g"])
-  assert.equal(deriveAddresses(xpub, "main", 1, 1)[0], "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el")
+  assert.deepEqual(deriveAddresses({ xpub: xpub }, "main", 2), ["bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu", "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g"])
+  assert.equal(deriveAddresses({ xpub: xpub }, "main", 1, 1)[0], "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el")
   // BIP84 account zpub → the same key as an xpub
   assert.deepEqual(normalizeXpub("zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs"), { xpub, family: "main" })
   assert.deepEqual(normalizeXpub(xpub), { xpub, family: "main" })
   await throws(() => normalizeXpub(account.privateExtendedKey), /xpub\/zpub/)
   // testnets and signet: coin type 1' (m/84'/1'/0'), tb1 addresses, vpub/tpub keys
   const testXpub = master.derive("m/84'/1'/0'").publicExtendedKey
-  assert.equal(deriveAddresses(testXpub, "test", 1)[0], "tb1q6rz28mcfaxtmd6v789l9rrlrusdprr9pqcpvkl")
+  assert.equal(deriveAddresses({ xpub: testXpub }, "test", 1)[0], "tb1q6rz28mcfaxtmd6v789l9rrlrusdprr9pqcpvkl")
   assert.deepEqual(normalizeXpub(displayXpub(testXpub, "test")), { xpub: testXpub, family: "test" })
   assert.equal(familyPath("m/84'/0'/0'", "test"), "m/84'/1'/0'")
   assert.equal(familyPath("m/84'/1'/3'", "main"), "m/84'/0'/3'")
@@ -157,6 +162,12 @@ const throws = async (fn: () => unknown, re: RegExp) => {
   assert.equal(outputRuleError("signet", Uint8Array.of(0x6a, 1, 0)), null)
   await throws(() => scriptFor(addr0, "tbtc4"), /Invalid Testnet4 address/)
   assert.equal(addressFor(scriptFor("tb1q6rz28mcfaxtmd6v789l9rrlrusdprr9pqcpvkl", "tbtc3"), "signet"), "tb1q6rz28mcfaxtmd6v789l9rrlrusdprr9pqcpvkl")
+  // P2MR (witness v2) only where the chain defines it: SHRINCSNET's Tripwire address
+  const tripwire = "tb1zd8qd9ha9sult899pgpjqd7lqwfnsjkta98djs533e084rcpuhhpqye7xhs"
+  assert.equal(bytesToHex(scriptFor(tripwire, "shrincs")), "522069c0d2dfa5873eb394a1406406fbe0726709597d29db285231cbcf51e03cbdc2")
+  assert.equal(addressFor(scriptFor(tripwire.toUpperCase(), "shrincs"), "shrincs"), tripwire)
+  await throws(() => scriptFor(tripwire, "signet"), /Invalid Signet address/)
+  assert.equal(addressFor(scriptFor(tripwire, "shrincs"), "signet"), undefined)
 
   const coin = (txid: string, value: number, height = 100): Coin => ({ txid, vout: 0, value, address: addr0, change: 0, index: 0, height })
   const coins = [coin("a".repeat(64), 50_000), coin("b".repeat(64), 20_000), coin("c".repeat(64), 5_000)]
@@ -363,10 +374,15 @@ const throws = async (fn: () => unknown, re: RegExp) => {
   // --- Wallets: .env default, software (password), watch-only ---------------------------------
   process.env.SEED_PHRASE = mnemonic
   process.env.DERIVATION_PATH = "m/84'/0'/0'"
+  await db.walletAccount.deleteMany({ where: { walletId: "env", family: "shrincs" } }) // left by earlier runs: kept by syncs now
   const envWallet = (await listWallets()).find((w) => w.id === "env")!
   assert.equal(envWallet.accounts.main?.xpub, xpub)
   assert.equal(envWallet.accounts.test?.xpub, testXpub)
   assert.equal((await signingAccount("env", "main")).fingerprint, master.fingerprint)
+  // the .env wallet gets SHRINCSNET only once its leaves are chosen, and keeps it through later syncs
+  assert.equal(envWallet.accounts.shrincs, undefined)
+  assert.equal((await unlockAccounts("env", "", "shrincs", "tapscript")).accounts.shrincs?.p2mr?.scheme, "tapscript")
+  assert.equal((await listWallets()).find((w) => w.id === "env")?.accounts.shrincs?.xpub, testXpub)
   const soft = await createSeedWallet({ name: "check soft", mnemonic, password: "password1" })
   assert.ok(soft.needsPassword && !soft.watchOnly)
   assert.deepEqual(soft.accounts.test, { xpub: testXpub, path: "m/84'/1'/0'", fingerprint: master.fingerprint })
@@ -510,6 +526,96 @@ const throws = async (fn: () => unknown, re: RegExp) => {
   assert.equal(await requireNostr(req(posted, "POST"), body), null)
   assert.equal((await requireNostr(req(posted, "POST"), body))?.status, 401, "replayed write rejected")
   assert.equal((await requireNostr(req(await tokenFor(allowed, url, "POST"), "POST"), body))?.status, 401, "POST without payload tag rejected")
+
+  // --- SHRINCSNET P2MR: both schemes, the three signing paths, checked as consensus would --------
+  console.log("SHRINCS / P-521 vectors", checkShrincs())
+  const p2mrSeed = mnemonicToSeedSync("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about")
+  const p2mrMaster = HDKey.fromMasterSeed(p2mrSeed)
+  const p2mrAccount = p2mrMaster.derive("m/84'/1'/0'")
+  // pinned: a change here moves every SHRINCSNET address, and restored wallets would no longer find their coins
+  assert.equal(bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/0'")), "53db7e67240a169d815c5dcc06f71ac40f58d6bd6a04a063e7ce202ba405041c3b300f2957e7e00d3d0dc1bd8c5e14ec")
+  assert.notEqual(bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/1'")), bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/0'")), "one SHRINCS key per account")
+  const shrincsKey = keygenShrincs(shrincsSeed(p2mrSeed, "m/84'/1'/0'"), SHRINCS_STRUCTURE)
+  for (const scheme of ["tapscript", "delving"] as const) {
+    const keys: P2mrKeys = { scheme, shrincs: bytesToHex(shrincsKey.publicKey), ...(scheme === "delving" && { p521: bytesToHex(accountPublic(p521AccountSecret(p2mrSeed, "m/84'/1'/0'"))) }) }
+    const xpubT = p2mrAccount.publicExtendedKey
+    const own = deriveAddress({ xpub: xpubT, p2mr: keys }, 0, 2, "shrincs").address
+    assert.match(own, /^tb1z/)
+    assert.equal(bytesToHex(addressScript(own, "shrincs")), bytesToHex(p2mrAt(keys, xpubT, 0, 2).script))
+    const fund = new Transaction({ allowUnknownInputs: true, allowUnknownOutputs: true })
+    fund.addInput({ txid: "22".repeat(32), index: 0 })
+    fund.addOutput({ script: p2mrAt(keys, xpubT, 0, 2).script, amount: 200_000n })
+    fund.addOutput({ script: p2mrAt(keys, xpubT, 1, 0).script, amount: 30_000n })
+    const coins: Coin[] = [
+      { txid: fund.id, vout: 0, value: 200_000, address: own, change: 0, index: 2, height: 10 },
+      { txid: fund.id, vout: 1, value: 30_000, address: deriveAddress({ xpub: xpubT, p2mr: keys }, 1, 0, "shrincs").address, change: 1, index: 0, height: 10 },
+    ]
+    let used = 0
+    for (const mode of ["stateful", "stateless", "ecc"] as const) {
+      const plan = planTx({ chain: "shrincs", recipients: [{ address: deriveAddress({ xpub: xpubT, p2mr: keys }, 0, 9, "shrincs").address, amount: 210_000 }], candidates: coins, fee: feeAt(2), changeAddress: deriveAddress({ xpub: xpubT, p2mr: keys }, 1, 1, "shrincs").address, p2mr: p2mrPlan({ p2mr: keys, shrincsUsed: used }, mode) })
+      assert.equal(plan.inputs.length, 2)
+      assert.equal(plan.p2mr, mode)
+      const psbt = buildPsbt(plan, { chain: "shrincs", xpub: xpubT, fingerprint: p2mrMaster.fingerprint, accountPath: "m/84'/1'/0'", tipHeight: 3000, p2mr: keys }).toPSBT()
+      const reserved: number[] = []
+      const res = await signWith("shrincs", psbt, {
+        fingerprint: p2mrMaster.fingerprint,
+        accountPath: "m/84'/1'/0'",
+        keyFor: (c, i) => ({ privateKey: p2mrAccount.deriveChild(c).deriveChild(i).privateKey!, publicKey: p2mrAccount.deriveChild(c).deriveChild(i).publicKey! }),
+        prevOut: async (txid, vout) => fund.getOutput(vout),
+        frozen: new Set(),
+        p2mr: {
+          keys, xpub: xpubT, chainCode: p2mrAccount.chainCode!, mode,
+          shrincsSecret: () => shrincsKey.secretKey,
+          p521Secret: () => p521AccountSecret(p2mrSeed, "m/84'/1'/0'"),
+          reserve: async (n) => (reserved.push(used), (used += n) - n),
+        },
+      })
+      validateBroadcast("shrincs", res.hex) // SHRINCS signatures end in any byte: not a hash type to police
+      const tx = Transaction.fromRaw(hexToBytes(res.hex), { allowUnknownInputs: true, allowUnknownOutputs: true, disableScriptCheck: true })
+      const spent = plan.inputs.map((c) => ({ amount: BigInt(c.value), script: p2mrAt(keys, xpubT, c.change, c.index).script }))
+      const unsigned = {
+        version: tx.version, lockTime: tx.lockTime,
+        inputs: Array.from({ length: tx.inputsLength }, (_, i) => ({ txid: tx.getInput(i).txid!, index: tx.getInput(i).index!, sequence: tx.getInput(i).sequence! })),
+        outputs: Array.from({ length: tx.outputsLength }, (_, i) => ({ amount: tx.getOutput(i).amount!, script: tx.getOutput(i).script! })),
+      }
+      for (let i = 0; i < tx.inputsLength; i++) {
+        const [sig, script, control] = tx.getInput(i).finalScriptWitness!
+        const coin = plan.inputs.find((c) => c.txid === bytesToHex(tx.getInput(i).txid!) && c.vout === tx.getInput(i).index)!
+        const tree = p2mrAt(keys, xpubT, coin.change, coin.index)
+        const leaf = mode === "ecc" ? tree.ecc : tree.pqc
+        assert.equal(bytesToHex(script), bytesToHex(leaf.script))
+        assert.equal(bytesToHex(control), bytesToHex(leaf.control))
+        const msg = p2mrSighash(unsigned, i, spent, leaf)
+        if (mode === "ecc" && scheme === "delving") assert.ok(verifyP521(script.slice(1, 67), sig, msg), "P-521 leaf")
+        else if (mode === "ecc") assert.ok(secp256k1Schnorr.verify(sig, msg, script.slice(1, 33)), "secp256k1 leaf")
+        else {
+          const body = leaf.hashType ? sig.slice(0, -1) : sig
+          if (leaf.hashType) assert.equal(sig[sig.length - 1], 1, "0xc2: SIGHASH_ALL byte")
+          assert.ok(verifyShrincs(msg, body, leaf.ctx!, shrincsKey.publicKey), `SHRINCS ${scheme} ${mode}`)
+          assert.equal(shrincsCounterOf(body), mode === "stateless" ? null : i, "stateful counters 0 and 1, never reused")
+        }
+      }
+      // the fee estimate covered the real witness
+      assert.ok(res.vsize <= plan.vsize, `${scheme} ${mode}: vsize ${res.vsize} within the estimate ${plan.vsize}`)
+      if (mode === "stateful") assert.deepEqual(reserved, [0])
+      used = 0
+    }
+  }
+  // new wallets are created as always; SHRINCSNET waits for the user to pick its leaves, then keeps them
+  const created = await createSeedWallet({ name: "check delving", mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about", family: "shrincs" })
+  assert.equal(created.accounts.shrincs, undefined, "no SHRINCSNET account until its leaves are chosen")
+  assert.equal((await listWallets()).find((w) => w.id === created.id)?.accounts.shrincs, undefined, "not added on the way either")
+  await throws(() => unlockAccounts(created.id, "", "shrincs", "p521"), /Unknown P2MR scheme/)
+  const delvingWallet = await unlockAccounts(created.id, "", "shrincs", "delving")
+  assert.equal(delvingWallet.accounts.shrincs?.p2mr?.scheme, "delving")
+  assert.equal(delvingWallet.accounts.shrincs?.p2mr?.shrincs, bytesToHex(shrincsKey.publicKey))
+  assert.equal(delvingWallet.accounts.shrincs?.xpub, delvingWallet.accounts.test?.xpub, "same m/84'/1'/0' account")
+  assert.equal(delvingWallet.accounts.test?.p2mr, undefined, "other families stay P2WPKH")
+  assert.equal((await unlockAccounts(created.id, "", "shrincs", "tapscript")).accounts.shrincs?.p2mr?.scheme, "delving", "the choice is fixed")
+  assert.equal(await reserveShrincs(delvingWallet.id, 2, 0), 0)
+  assert.equal(await reserveShrincs(delvingWallet.id, 1, 7), 7, "the chain's floor wins")
+  assert.equal((await listWallets()).find((w) => w.id === delvingWallet.id)?.accounts.shrincs?.shrincsUsed, 8)
+  await deleteWallet(delvingWallet.id)
 
   console.log("all checks passed")
 })().catch((e) => {

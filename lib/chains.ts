@@ -2,13 +2,15 @@
 import { NETWORK, TEST_NETWORK } from "@scure/btc-signer"
 
 /** Chains of one family share keys and address encoding: a wallet has one account per family. */
-export type Family = "main" | "test" | "regtest"
+export type Family = "main" | "test" | "regtest" | "shrincs"
 type Network = typeof NETWORK
 
 export const FAMILIES: Record<Family, { label: string; network: Network; coinType: number }> = {
   main: { label: "Mainnet", network: NETWORK, coinType: 0 },
   regtest: { label: "Regtest", network: { ...TEST_NETWORK, bech32: "bcrt" }, coinType: 1 },
   test: { label: "Testnet", network: TEST_NETWORK, coinType: 1 },
+  // its own family: P2MR addresses (lib/p2mr), with SHRINCS and P-521 keys only a seed has
+  shrincs: { label: "SHRINCSNET", network: TEST_NETWORK, coinType: 1 },
 }
 
 export type ChainDef = {
@@ -45,9 +47,11 @@ export type ChainDef = {
    * (bip300301_enforcer's Connect/JSON API: active slots and their treasury UTXOs, which Electrum can't tell)
    */
   drivechain?: { opcode: number; enforcer: string[] }
+  /** pays to P2MR (witness v2 `OP_2 <32-byte root>`, bech32m `tb1z…`); elsewhere v2 is anyone-can-spend */
+  p2mr?: boolean
 }
 
-export type Chain = "btc" | "xbt" | "ecx" | "tbtc4" | "tbtc3" | "signet" | "regtest"
+export type Chain = "btc" | "xbt" | "ecx" | "tbtc4" | "tbtc3" | "signet" | "shrincs" | "regtest"
 
 export const CHAINS: Record<Chain, ChainDef> = {
   regtest: {
@@ -109,6 +113,17 @@ export const CHAINS: Record<Chain, ChainDef> = {
     family: "test",
     electrum: ["ssl://mempool.space:60602"],
     mempool: ["https://mempool.space/signet"],
+  },
+  shrincs: {
+    label: "SHRINCSNET",
+    unit: "sBTC",
+    text: "text-indigo-600 dark:text-indigo-400",
+    bg: "bg-indigo-500",
+    family: "shrincs",
+    // shrincsnet.com: a custom signet (challenge 5121…51ae, 150 s blocks) with P2MR + SHRINCS/P-521 and HashCover
+    electrum: ["ssl://electrs.shrincsnet.com:50002"],
+    mempool: ["https://mempool.shrincsnet.com"],
+    p2mr: true,
   },
   ecx: {
     label: "eCash",

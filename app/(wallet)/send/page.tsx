@@ -69,6 +69,38 @@ import {
   type Snapshot,
 } from "@/lib/wallet"
 import { cn } from "@/lib/utils"
+import { P2MR_SCHEMES, SHRINCS_STATEFUL, SHRINCS_STRUCTURE, p2mrPlan, type P2mrKeys, type P2mrMode } from "@/lib/p2mr"
+import { signatureSize } from "@/lib/shrincs"
+
+/** SHRINCSNET: sign through the SHRINCS leaf (stateful while counters last, or stateless) or the ECC one. */
+function P2mrModes({ keys, used, mode, onChange }: { keys: P2mrKeys; used: number; mode: P2mrMode; onChange: (m: P2mrMode) => void }) {
+  const scheme = P2MR_SCHEMES[keys.scheme]
+  const left = Math.max(SHRINCS_STATEFUL - used, 0)
+  const options: [P2mrMode, string, string][] = [
+    ["stateful", "SHRINCS, stateful", left ? `${left} of ${SHRINCS_STATEFUL} left · ${signatureSize(SHRINCS_STRUCTURE, used)} B signature, each counter used once` : "used up: signs statelessly"],
+    ["stateless", "SHRINCS, stateless", `${signatureSize(SHRINCS_STRUCTURE, null)} B signature, no state to keep · slow to sign`],
+    ["ecc", `${scheme.ecc} (ECC leaf)`, keys.scheme === "delving" ? "small, not post-quantum · refused once the Tripwire trips" : "small, not post-quantum"],
+  ]
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border p-3">
+      <span className="text-xs font-medium text-muted-foreground">Sign with · {scheme.label}</span>
+      <div className="grid gap-2 sm:grid-cols-3">
+        {options.map(([m, title, detail]) => (
+          <button
+            key={m}
+            type="button"
+            aria-pressed={mode === m}
+            onClick={() => onChange(m)}
+            className={cn("flex flex-col gap-0.5 rounded-md border p-2 text-left transition-colors", mode === m ? "border-primary bg-primary/5" : "hover:bg-muted/50")}
+          >
+            <span className="text-sm font-medium">{title}</span>
+            <span className="text-xs text-muted-foreground">{detail}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
 
 const PRESETS: { key: FeePreset; label: string }[] = [
   { key: "fastestFee", label: "Fastest" },
@@ -191,6 +223,9 @@ function SendForm({ chain, snap, mode, preselect }: { chain: Chain; snap: Snapsh
   const coinPair = pairs.find((p) => CHAINS[p].replayLockTime)
   const [coinGuard, setCoinGuard] = useState(!!coinPair && wallet.settings.replayGuard)
   const [message, setMessage] = useState("")
+  // SHRINCSNET: which leaf signs, and so how big each input's witness is
+  const [p2mrMode, setP2mrMode] = useState<P2mrMode>("stateful")
+  const p2mr = p2mrPlan(wallet.account, p2mrMode)
   const flow = useTxFlow(chain, (txid) => {
     const sidechain = depositTo?.sidechain
     if (sidechain && wallet.wallet)
@@ -292,7 +327,7 @@ function SendForm({ chain, snap, mode, preselect }: { chain: Chain; snap: Snapsh
       if (mode.kind === "cpfp") {
         if (!cpfpCoin) throw new PlanError("That coin is no longer unconfirmed in this wallet")
         if (cpfpParent?.fee == null) throw new PlanError("Parent fee unknown yet")
-        plan = planTx({ chain, recipients: [{ address: changeAddress, amount: 0 }], sendMax: true, required: [cpfpCoin], fee: policy, changeAddress })
+        plan = planTx({ chain, recipients: [{ address: changeAddress, amount: 0 }], sendMax: true, required: [cpfpCoin], fee: policy, changeAddress, p2mr })
       } else if (mode.kind === "send" || mode.kind === "deposit" || bump) {
         const list = recipients.map((r, i) => {
           const amount = sendMax && i === 0 ? 0 : parseAmount(r.amount, unit)
@@ -326,6 +361,7 @@ function SendForm({ chain, snap, mode, preselect }: { chain: Chain; snap: Snapsh
           data: mode.kind === "bump" ? bump?.data : data,
           guard: guarding ? { coins: [...(manualCoins ?? []), ...candidates].filter((c) => !shared.get(coinPair)!.has(outpoint(c))), pair: coinPair } : undefined,
           deposit,
+          p2mr,
         })
       }
     } catch (e) {
@@ -725,6 +761,8 @@ function SendForm({ chain, snap, mode, preselect }: { chain: Chain; snap: Snapsh
             )}
           </CardContent>
         </Card>
+
+        {wallet.account?.p2mr && <P2mrModes keys={wallet.account.p2mr} used={wallet.account.shrincsUsed ?? 0} mode={p2mrMode} onChange={setP2mrMode} />}
 
         {meta.unifiedSighash || meta.replayLockTime ? (
           <Alert>

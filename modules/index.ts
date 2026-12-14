@@ -4,9 +4,11 @@ import type { Chain } from "@/lib/chains"
 import type { ModuleManifest, Slot } from "@/lib/modules/types"
 import { bitfiles } from "./bitfiles/manifest"
 import { example } from "./example/manifest"
+import { explorer } from "./explorer/manifest"
 import { faucets } from "./faucet/manifest"
+import { shrincsnet } from "./shrincsnet/manifest"
 
-export const MODULES: ModuleManifest[] = [...faucets, bitfiles, example]
+export const MODULES: ModuleManifest[] = [explorer, ...faucets, bitfiles, shrincsnet, example]
 
 export const moduleById = (id: string) => MODULES.find((m) => m.id === id)
 
