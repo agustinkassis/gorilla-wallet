@@ -142,6 +142,32 @@
         }
       }
 
+      /* A release's own art (ART below): full-bleed, its subject on the right, darkened behind the text */
+      @media (min-aspect-ratio: 4/3) {
+        .own .art {
+          width: 60%;
+          background-size: cover;
+          background-position: 80% center;
+        }
+        .own .art::before {
+          background: linear-gradient(90deg, var(--ink) 0%, rgba(18, 6, 7, 0.5) 12%, transparent 30%);
+        }
+      }
+      @media (max-aspect-ratio: 4/3) {
+        .own .art {
+          height: 56%;
+          background-size: cover;
+          background-position: 78% center;
+        }
+        /* this art has no lettering: the name goes back above the features */
+        .own .brand {
+          display: flex;
+        }
+        .own .panel {
+          top: 50%;
+        }
+      }
+
       /* Square: the whole cover (with its lettering) on top, features below */
       @media (max-aspect-ratio: 4/3) {
         .art {
@@ -195,6 +221,8 @@
     <script>
       // ── Content: keep it to 6 short features (≈40 characters) so both layouts fit ──
       const TAGLINE = "Self-hosted Bitcoin wallet"
+      // this release's art, relative to this file (docs/social/art/); empty: the splash cover
+      const ART = "art/shrincsnet.jpg"
       const FEATURES = [
         ["Bitcoin, Blake, eCash", " and testnets"],
         ["Drivechains", ": peg in and out on eCash"],
@@ -207,6 +235,10 @@
       // version comes from package.json through scripts/social.mjs (?v=0.2.0)
       document.getElementById("version").textContent = "v" + (new URLSearchParams(location.search).get("v") ?? "0.0.0")
       document.getElementById("tagline").textContent = TAGLINE
+      if (ART) {
+        document.body.classList.add("own")
+        document.querySelector(".art").style.backgroundImage = `url("${ART}")`
+      }
       const list = document.getElementById("features")
       for (const [bold, rest] of FEATURES) {
         const li = document.createElement("li")
