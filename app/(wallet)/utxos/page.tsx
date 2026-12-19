@@ -2,7 +2,8 @@
 
 import { useMemo, useState } from "react"
 import { useRouter } from "next/navigation"
-import { RocketIcon, SendIcon, SnowflakeIcon, SunIcon } from "lucide-react"
+import Link from "next/link"
+import { ExternalLinkIcon, RocketIcon, SendIcon, SnowflakeIcon, SunIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -15,6 +16,7 @@ import { shorten } from "@/components/site-header"
 import { useWallet } from "@/components/wallet-provider"
 import { api } from "@/lib/api"
 import { INPUT_VSIZE } from "@/lib/tx"
+import { p2mrWitnessSize } from "@/lib/p2mr"
 import { UnitLabel, useUnit } from "@/components/units"
 import { CHAINS, formatAmount, hasData, replayPairs, sharedOutpoints, type Chain } from "@/lib/wallet"
 import { cn } from "@/lib/utils"
@@ -23,7 +25,9 @@ type Filter = Chain | "all"
 
 export default function UtxosPage() {
   const unit = useUnit()
-  const { snapshots, chains, chain: active, wallet } = useWallet()
+  const { snapshots, chains, chain: active, wallet, account } = useWallet()
+  // P2MR inputs carry a SHRINCS witness: the cheapest post-quantum one (stateful at the next key) sets the input's size
+  const p2mrVsize = account?.p2mr ? (41 * 4 + p2mrWitnessSize(account.p2mr.scheme, "stateful", account.shrincsUsed ?? 0)) / 4 : null
   const router = useRouter()
   const [filter, setFilter] = useState<Filter>("all")
   const [selected, setSelected] = useState<{ chain: Chain; ops: Set<string> } | null>(null)
@@ -137,7 +141,7 @@ export default function UtxosPage() {
                 {rows.map((u) => {
                   const op = `${u.txid}:${u.vout}`
                   const confs = u.height > 0 ? u.tip - u.height + 1 : 0
-                  const uneconomical = u.rate > 0 && u.value <= u.rate * INPUT_VSIZE
+                  const uneconomical = u.rate > 0 && u.value <= u.rate * (CHAINS[u.chain].p2mr && p2mrVsize ? p2mrVsize : INPUT_VSIZE)
                   return (
                     <TableRow key={`${u.chain}:${op}`} className={cn(u.frozen && "opacity-60")}>
                       <TableCell className="pl-4 sm:pl-2">
@@ -152,8 +156,11 @@ export default function UtxosPage() {
                         <div className="flex flex-col gap-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className={cn("size-1.5 rounded-full", CHAINS[u.chain].bg)} />
-                            <a href={`${u.explorer}/tx/${u.txid}`} target="_blank" rel="noreferrer" className="font-mono text-xs hover:underline">
+                            <Link href={`/utxos/${op}`} className="font-mono text-xs hover:underline" title="Cost to spend, leaves and SHRINCS budget">
                               {shorten(u.txid, 6)}:{u.vout}
+                            </Link>
+                            <a href={`${u.explorer}/tx/${u.txid}`} target="_blank" rel="noreferrer" aria-label="Open in explorer">
+                              <ExternalLinkIcon className="size-3 text-muted-foreground" />
                             </a>
                             {u.frozen && (
                               <Badge variant="outline" className="gap-1 text-sky-600 dark:text-sky-400">

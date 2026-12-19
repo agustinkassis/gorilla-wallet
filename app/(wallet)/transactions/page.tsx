@@ -87,14 +87,26 @@ export default function Transactions() {
                     </TableCell>
                     <TableCell>
                       <div className="flex flex-col gap-1">
-                        <a
-                          href={`${tx.explorer}/tx/${tx.txid}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 font-mono text-xs hover:underline sm:text-sm"
-                        >
-                          {shorten(tx.txid)} <ExternalLinkIcon className="size-3 text-muted-foreground" />
-                        </a>
+                        {meta.p2mr ? (
+                          // P2MR chains: our page shows each input's leaf, Merkle proof and signatures
+                          <span className="inline-flex items-center gap-1.5">
+                            <Link href={`/transactions/${tx.txid}`} className="font-mono text-xs hover:underline sm:text-sm" title="Unlock path and signatures">
+                              {shorten(tx.txid)}
+                            </Link>
+                            <a href={`${tx.explorer}/tx/${tx.txid}`} target="_blank" rel="noreferrer" aria-label="Open in explorer">
+                              <ExternalLinkIcon className="size-3 text-muted-foreground" />
+                            </a>
+                          </span>
+                        ) : (
+                          <a
+                            href={`${tx.explorer}/tx/${tx.txid}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 font-mono text-xs hover:underline sm:text-sm"
+                          >
+                            {shorten(tx.txid)} <ExternalLinkIcon className="size-3 text-muted-foreground" />
+                          </a>
+                        )}
                         <LabelEditor chain={tx.chain} type="tx" target={tx.txid} value={tx.label} />
                       </div>
                     </TableCell>

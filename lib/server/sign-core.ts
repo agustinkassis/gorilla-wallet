@@ -42,7 +42,8 @@ export type SignContext = {
  * BIP143 SIGHASH_ALL, or SIGHASH_UNIFIED (0x21) on chains that use it (Blake): chains without it reject those
  * signatures (replay protection). eCash transactions must carry its replay-protection nLockTime.
  * SHRINCSNET coins are P2MR (lib/p2mr): spent through the SHRINCS leaf (stateful: counters reserved first, never reused;
- * past the last one, or on request, stateless) or the ECC one (secp256k1 or P-521, by the wallet's scheme).
+ * past the last one, or on request, stateless; waystone's adds a P-521 signature that SHRINCS covers) or the ECC one
+ * (secp256k1 or P-521, by the wallet's scheme).
  * A BIP300 deposit (M5) may also spend its sidechain's current treasury, unsigned: the slot must be active (an inactive
  * slot's OP_DRIVECHAIN output is anyone-can-spend), and the new treasury must hold the old one plus the deposit.
  */
@@ -148,7 +149,8 @@ export async function signWith(chain: Chain, psbt: Uint8Array, ctx: SignContext)
     const unsigned = unsignedTx()
     const { mode, keys: p2mrKeys } = p2mr
     const sk = mode === "ecc" ? null : p2mr.shrincsSecret()
-    const p521Account = mode === "ecc" && p2mrKeys.scheme === "delving" ? p2mr.p521Secret() : null
+    const hybrid = p2mrKeys.scheme === "waystone" // its two leaves both sign with P-521
+    const p521Account = hybrid ? p2mr.p521Secret() : null
     // after every check above: a reserved counter is never handed out again, even if this signature is never used
     const first = mode === "stateful" ? await p2mr.reserve(keys.length) : null
     keys.forEach(({ i, change, index, privateKey }, n) => {
@@ -162,9 +164,12 @@ export async function signWith(chain: Chain, psbt: Uint8Array, ctx: SignContext)
         sig = schnorr.sign(msg, privateKey, crypto.getRandomValues(new Uint8Array(32)))
         if (!schnorr.verify(sig, msg, leaf.script.slice(1, 33))) throw new SignError("Signature self-check failed")
       } else {
-        sig = shrincs.sign(msg, leaf.ctx!, sk!, first === null ? null : first + n)
-        if (!shrincs.verify(msg, sig, leaf.ctx!, shrincs.publicKeyOf(sk!))) throw new SignError("SHRINCS signature self-check failed")
-        if (leaf.hashType) sig = concatBytes(sig, Uint8Array.of(leaf.hashType))
+        // waystone: P521(m) ‖ SHRINCS(m ‖ P521(m)), so SHRINCS also covers the P-521 signature (non-malleable)
+        const e = hybrid ? p521.sign(p521.childSecret(p521Account!, p2mr.chainCode, change, index), msg) : new Uint8Array()
+        const signed = concatBytes(msg, e)
+        sig = shrincs.sign(signed, leaf.ctx!, sk!, first === null ? null : first + n)
+        if (!shrincs.verify(signed, sig, leaf.ctx!, shrincs.publicKeyOf(sk!))) throw new SignError("SHRINCS signature self-check failed")
+        sig = concatBytes(e, sig, leaf.hashType ? Uint8Array.of(leaf.hashType) : new Uint8Array())
       }
       tx.updateInput(i, { finalScriptWitness: [sig, leaf.script, leaf.control] }, true)
     })

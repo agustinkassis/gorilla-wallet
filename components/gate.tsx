@@ -13,7 +13,8 @@ import { SnapshotPreview } from "@/components/snapshot-preview"
 import { useWallet } from "@/components/wallet-provider"
 import { api } from "@/lib/api"
 import { CHAINS, FAMILIES } from "@/lib/wallet"
-import { P2MR_SCHEMES, type P2mrScheme } from "@/lib/p2mr"
+import { SchemePicker } from "@/components/p2mr-choice"
+import type { P2mrScheme } from "@/lib/p2mr"
 import { cn } from "@/lib/utils"
 
 /** Shows the page only once logged in and authorized; otherwise a connect/error card. */
@@ -105,7 +106,7 @@ function EnableNetwork() {
   }
   return (
     <div className="flex flex-1 items-center justify-center py-12">
-      <Card className="w-full max-w-md text-center">
+      <Card className={cn("w-full text-center", shrincs && derives ? "max-w-2xl" : "max-w-md")}>
         <CardHeader className="items-center">
           <div className="mx-auto mb-2 flex size-12 items-center justify-center rounded-2xl bg-gradient-to-br from-orange-400/20 to-violet-500/20">
             <NetworkIcon className={`size-6 ${CHAINS[chain].text}`} />
@@ -115,29 +116,16 @@ function EnableNetwork() {
           </CardTitle>
           <CardDescription>
             {shrincs && derives
-              ? "SHRINCSNET pays to P2MR addresses (m/84'/1'/0'). Choose their leaves: fixed for this wallet, its addresses depend on them. Both have a SHRINCS leaf, spent with or without state."
+              ? "SHRINCSNET pays to P2MR addresses (m/84'/1'/0'): a Merkle tree of two leaves, a classical one and a post-quantum one. Choose what goes in them. It's fixed for this wallet, because its addresses depend on it."
               : wallet.kind === "watch"
               ? `A watch-only wallet tracks one key. To watch ${net}, add its tpub / vpub as another watch-only wallet, or switch network.`
               : `${FAMILIES[family].label} uses its own account (m/84'/${family === "main" ? 0 : 1}'/0'), derived from this wallet's recovery words.`}
           </CardDescription>
         </CardHeader>
         {derives && (
-          <CardContent className="flex flex-col gap-2">
+          <CardContent className="flex flex-col gap-3">
             {shrincs && (
-              <div className="grid gap-2 text-left sm:grid-cols-2">
-                {(Object.keys(P2MR_SCHEMES) as P2mrScheme[]).map((scheme) => (
-                  <button
-                    key={scheme}
-                    type="button"
-                    aria-pressed={p2mr === scheme}
-                    onClick={() => setP2mr(scheme)}
-                    className={cn("flex flex-col gap-0.5 rounded-lg border p-3 transition-colors", p2mr === scheme ? "border-primary bg-primary/5" : "hover:bg-muted/50")}
-                  >
-                    <span className="text-sm font-medium">{P2MR_SCHEMES[scheme].label}</span>
-                    <span className="text-xs text-muted-foreground">{P2MR_SCHEMES[scheme].detail}</span>
-                  </button>
-                ))}
-              </div>
+              <SchemePicker value={p2mr} onChange={setP2mr} />
             )}
             {wallet.needsPassword && (
               <Input type="password" placeholder="Wallet password" value={password} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => e.key === "Enter" && enable()} />

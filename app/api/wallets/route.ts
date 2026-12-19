@@ -6,7 +6,7 @@ import { WalletError, createSeedWallet, deleteWallet, importWatchWallet, renameW
 /**
  * POST {action, ...}
  *   seed   {name, mnemonic, passphrase?, path?, password?, family?, p2mr?} → new software wallet, an account per family
- *          (p2mr: SHRINCSNET leaves, tapscript | delving)
+ *          (p2mr: SHRINCSNET leaves, tapscript | waystone)
  *   watch  {name, xpub, path?, fingerprint?}             → watch-only wallet (xpub/zpub mainnet, tpub/vpub testnet); xpub may be
  *                                                         a descriptor / [fingerprint/path]xpub, which fills fingerprint and path
  *   fingerprint {id, fingerprint}                        → set a watch-only wallet's master fingerprint

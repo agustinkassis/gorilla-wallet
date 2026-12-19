@@ -30,7 +30,7 @@ export async function signPsbt(walletId: string, chain: Chain, psbt: Uint8Array,
       for (let i = 0; i < tx.inputsLength; i++) {
         const w = tx.getInput(i).finalScriptWitness
         if (w?.length !== 3 || !bytesToHex(w[1]).includes(p2mr!.keys.shrincs)) continue
-        const counter = shrincsCounterOf(w[0])
+        const counter = shrincsCounterOf(w[0], w[1])
         if (counter !== null) floor = Math.max(floor, counter + 1)
       }
     }

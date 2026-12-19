@@ -1,6 +1,7 @@
 "use client"
 
 import Link from "next/link"
+import { useMemo, useState } from "react"
 import { ArrowDownLeftIcon, ArrowUpRightIcon, CopyIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -12,13 +13,15 @@ import { copy, shorten } from "@/components/site-header"
 import { LabelEditor } from "@/components/label-editor"
 import { UnitLabel, useUnit } from "@/components/units"
 import { useWallet } from "@/components/wallet-provider"
-import { CHAINS, formatAmount, hasData, sumBalances, type Chain } from "@/lib/wallet"
+import { CHAINS, deriveAddresses, formatAmount, hasData, sumBalances, type Chain } from "@/lib/wallet"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
+import { P2MR_SCHEMES } from "@/lib/p2mr"
 import { ModuleFrame } from "@/components/module-frame"
 import { viewsFor } from "@/modules"
 
 function BalanceCard({ chain }: { chain: Chain }) {
-  const { snapshots, live, flash } = useWallet()
+  const { snapshots, live, flash, account } = useWallet()
   const unit = useUnit()
   const s = snapshots[chain]
   const received = flash?.chain === chain ? flash : undefined
@@ -43,6 +46,11 @@ function BalanceCard({ chain }: { chain: Chain }) {
         <CardDescription className="flex min-w-0 items-center gap-2">
           <span className={cn("size-2 shrink-0 rounded-full", meta.bg)} />
           {meta.label}
+          {account?.p2mr && (
+            <Badge variant="secondary" className="shrink-0 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300" title={P2MR_SCHEMES[account.p2mr.scheme].detail}>
+              {P2MR_SCHEMES[account.p2mr.scheme].name} · P2MR
+            </Badge>
+          )}
           {s?.server && <span className="truncate font-mono text-xs text-muted-foreground/70">· {s.server}</span>}
         </CardDescription>
         <CardAction>
@@ -101,7 +109,11 @@ function Amount({ sats, loading }: { sats?: number; loading: boolean }) {
 }
 
 export default function Dashboard() {
-  const { addresses, path, snapshots, chains, chain, settings } = useWallet()
+  const { addresses: receive, path, snapshots, chains, chain, settings, account } = useWallet()
+  const [branch, setBranch] = useState<0 | 1>(0)
+  const family = CHAINS[chain].family
+  const changeAddrs = useMemo(() => (account && branch === 1 ? deriveAddresses(account, family, undefined, 1) : []), [account, family, branch])
+  const addresses = branch === 0 ? receive : changeAddrs
   const widgets = viewsFor(settings.modules, chain, "dashboard")
   const infoOf = (addr: string) => snapshots[chain]?.addresses.find((a) => a.address === addr)
   const total = (chain: Chain, addr: string) => {
@@ -128,7 +140,18 @@ export default function Dashboard() {
       <Card>
         <CardHeader>
           <CardTitle>Addresses</CardTitle>
-          <CardDescription>First 10 receive addresses, derived in your browser from the account xpub. Balances above include change addresses.</CardDescription>
+          <CardDescription>
+            {branch === 0 ? "First 10 receive addresses, to hand out for payments" : "First 10 change addresses, where your own transactions send their change"}, derived in your browser
+            from the account xpub.
+          </CardDescription>
+          <CardAction>
+            <Tabs value={String(branch)} onValueChange={(v) => setBranch(v === "1" ? 1 : 0)}>
+              <TabsList>
+                <TabsTrigger value="0">Receive</TabsTrigger>
+                <TabsTrigger value="1">Change</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </CardAction>
         </CardHeader>
         <CardContent className="px-0 sm:px-6">
           <Table>
@@ -155,14 +178,26 @@ export default function Dashboard() {
                 : addresses.map((addr, i) => (
                     <TableRow key={addr}>
                       <TableCell className="hidden text-muted-foreground sm:table-cell sm:pl-2">
-                        <span title={path ? `${path}/0/${i}` : undefined}>{i}</span>
+                        <span title={path ? `${path}/${branch}/${i}` : undefined}>{i}</span>
                       </TableCell>
                       <TableCell className="pl-4 sm:pl-2">
                         <div className="flex items-center gap-1">
-                          <span className="font-mono text-xs sm:text-sm">
-                            <span className="lg:hidden">{shorten(addr, 5)}</span>
-                            <span className="hidden lg:inline">{addr}</span>
-                          </span>
+                          {/* SHRINCSNET: the address's page (P2MR leaves, SHRINCS signatures) */}
+                          {(() => {
+                            const text = (
+                              <>
+                                <span className="lg:hidden">{shorten(addr, 5)}</span>
+                                <span className="hidden lg:inline">{addr}</span>
+                              </>
+                            )
+                            return account?.p2mr && infoOf(addr) ? (
+                              <Link href={`/addresses/${addr}`} className="font-mono text-xs hover:underline sm:text-sm" title="Leaves and signatures">
+                                {text}
+                              </Link>
+                            ) : (
+                              <span className="font-mono text-xs sm:text-sm">{text}</span>
+                            )
+                          })()}
                           <Button variant="ghost" size="icon-xs" aria-label="Copy address" onClick={() => copy(addr, "Address copied")}>
                             <CopyIcon />
                           </Button>

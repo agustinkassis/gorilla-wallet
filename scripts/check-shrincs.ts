@@ -5,9 +5,9 @@ import { readFileSync } from "node:fs"
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js"
 import { Transaction } from "@scure/btc-signer"
 import { HDKey } from "@scure/bip32"
-import { keygen, publicKeyOf, sign, signatureSize, verify, type Structure } from "@/lib/shrincs"
+import { keygen, publicKeyOf, sign, signatureParts, signatureSize, verify, type Structure } from "@/lib/shrincs"
 import * as p521 from "@/lib/p521"
-import { p2mrAt, p2mrSighash, p521AccountSecret, type Leaf, type P2mrKeys } from "@/lib/p2mr"
+import { SHRINCS_STRUCTURE, p2mrAt, p2mrSighash, p521AccountSecret, readP2mrWitness, sighashTx, verifyP2mrWitness, type P2mrKeys } from "@/lib/p2mr"
 
 const json = (f: string) => JSON.parse(readFileSync(new URL(`./vectors/${f}`, import.meta.url), "utf8"))
 
@@ -25,9 +25,12 @@ export function checkShrincs() {
       const sig = sign(hexToBytes(s.msg), hexToBytes(s.ctx), secretKey, s.counter)
       assert.equal(bytesToHex(sig), s.sig, `sign ${v.structure} counter ${s.counter}`)
       assert.equal(sig.length, signatureSize(v.structure, s.counter))
+      assert.equal(signatureParts(v.structure, s.counter).parts.reduce((n, [, size]) => n + size, 0), sig.length, "signatureParts")
       assert.ok(verify(hexToBytes(s.msg), sig, hexToBytes(s.ctx), publicKey))
     }
   }
+  for (const c of [null, ...Array(SHRINCS_STRUCTURE[1] + 2).keys()])
+    assert.equal(signatureParts(SHRINCS_STRUCTURE, c).parts.reduce((n, [, size]) => n + size, 0), signatureSize(SHRINCS_STRUCTURE, c), `signatureParts ${c}`)
 
   // P-521 Schnorr: SHRINCSNET's vectors, signing, and unhardened child keys
   const p521Vectors = json("p521_schnorr.json") as { pubkey: string; msg: string; sig: string; valid: boolean; comment: string }[]
@@ -45,17 +48,18 @@ export function checkShrincs() {
 
   // P2MR spends from SHRINCSNET's p2mr_script_vectors.json: our signature message checks their signatures
   const spends = json("p2mr_spends.json") as { comment: string; tx: string; prevout: string }[]
+  const kinds = new Set<string>()
   for (const v of spends) {
     const tx = Transaction.fromRaw(hexToBytes(v.tx), { allowUnknownInputs: true, allowUnknownOutputs: true, disableScriptCheck: true })
     const prev = hexToBytes(v.prevout)
     const spent = [{ amount: new DataView(prev.buffer).getBigUint64(0, true), script: prev.slice(9) }]
-    const [sig, script, control] = tx.getInput(0).finalScriptWitness!
-    const version = control[0] & 0xfe
-    const hashType = version === 0xc2 ? sig[sig.length - 1] : sig.length === 133 ? sig[132] : 0
-    const leaf: Leaf = { version, script, keyVersion: version === 0xc2 ? script[1] : 0, hashType }
-    const msg = p2mrSighash(unsignedOf(tx), 0, spent, leaf)
-    const ok = version === 0xc2 ? verify(msg, sig.slice(0, -1), new Uint8Array(), script.slice(2, 50)) : p521.verify(script.slice(1, 67), sig.slice(0, 132), msg)
-    assert.ok(ok, `P2MR vector: ${v.comment}`)
+    const w = readP2mrWitness(tx.getInput(0).finalScriptWitness)
+    assert.ok(w && w.kind !== "unknown", `P2MR vector read: ${v.comment}`)
+    assert.equal(bytesToHex(w.scriptPubKey), bytesToHex(spent[0].script), `P2MR vector root: ${v.comment}`)
+    const msg = p2mrSighash(sighashTx(tx), 0, spent, w)
+    const ok = verifyP2mrWitness(w, msg)
+    assert.ok(Object.values(ok).some((x) => x !== undefined) && Object.values(ok).every((x) => x !== false), `P2MR vector: ${v.comment} (${w.kind})`)
+    kinds.add(w.kind)
   }
 
   // tapscript leaves: key_version 0 matches scure's BIP 342 message; addresses of both schemes are stable
@@ -64,21 +68,17 @@ export function checkShrincs() {
   const tx = new Transaction({ allowUnknownInputs: true, allowUnknownOutputs: true })
   tx.addInput({ txid: "11".repeat(32), index: 1, sequence: 0xfffffffd, witnessUtxo: { script: tree.script, amount: 5000n } })
   tx.addOutput({ script: tree.script, amount: 4000n })
-  assert.equal(bytesToHex(p2mrSighash(unsignedOf(tx), 0, [{ script: tree.script, amount: 5000n }], tree.ecc)), bytesToHex(tx.preimageWitnessV1(0, [tree.script], 0, [5000n], -1, tree.ecc.script, 0xc0)))
-  const delving = p2mrAt({ scheme: "delving", shrincs: keys.shrincs, p521: bytesToHex(p521.accountPublic(secret)) }, account.publicExtendedKey, 0, 3)
-  assert.notEqual(bytesToHex(delving.script), bytesToHex(tree.script))
-  assert.equal(delving.ecc.control[0], 0xc5)
-  assert.equal(delving.pqc.control[0], 0xc3)
+  assert.equal(bytesToHex(p2mrSighash(sighashTx(tx), 0, [{ script: tree.script, amount: 5000n }], tree.ecc)), bytesToHex(tx.preimageWitnessV1(0, [tree.script], 0, [5000n], -1, tree.ecc.script, 0xc0)))
+  const waystone = p2mrAt({ scheme: "waystone", shrincs: keys.shrincs, p521: bytesToHex(p521.accountPublic(secret)) }, account.publicExtendedKey, 0, 3)
+  assert.notEqual(bytesToHex(waystone.script), bytesToHex(tree.script))
+  assert.equal(waystone.ecc.control[0], 0xc5)
+  assert.equal(waystone.ecc.script.length, 68)
+  assert.equal(bytesToHex(waystone.pqc.script), `4c7303${keys.shrincs}${bytesToHex(waystone.ecc.script.slice(1, 67))}ac`)
+  assert.equal(waystone.pqc.control[0], 0xc3)
 
-  return { verify: verifyVectors.length, sign: signVectors.reduce((n, v) => n + v.sigs.length, 0), p521: p521Vectors.length, spends: spends.length }
+  return { verify: verifyVectors.length, sign: signVectors.reduce((n, v) => n + v.sigs.length, 0), p521: p521Vectors.length, spends: spends.length, kinds: [...kinds].sort().join(" ") }
 }
 
-const unsignedOf = (tx: Transaction) => ({
-  version: tx.version,
-  lockTime: tx.lockTime,
-  inputs: Array.from({ length: tx.inputsLength }, (_, i) => ({ txid: tx.getInput(i).txid!, index: tx.getInput(i).index!, sequence: tx.getInput(i).sequence ?? 0xffffffff })),
-  outputs: Array.from({ length: tx.outputsLength }, (_, i) => ({ amount: tx.getOutput(i).amount!, script: tx.getOutput(i).script! })),
-})
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const t = Date.now()
