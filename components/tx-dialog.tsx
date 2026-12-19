@@ -1,6 +1,7 @@
 "use client"
 // Review → sign → broadcast for one transaction: the Send page and module requests (components/module-frame.tsx).
 
+import Link from "next/link"
 import { useRef, useState } from "react"
 import { base64 } from "@scure/base"
 import {
@@ -22,6 +23,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
+import { SignedCheck } from "@/components/p2mr-script"
 import { PsbtQr, QrImage } from "@/components/qr"
 import { QrScanner, type Scanned } from "@/components/qr-scanner"
 import { copy, shorten } from "@/components/site-header"
@@ -33,7 +35,8 @@ import { CHAINS, amountText, type Chain, type Snapshot } from "@/lib/wallet"
 import { cn } from "@/lib/utils"
 
 export type Signed = { hex: string; txid: string; fee: number; vsize: number }
-export type Step = { name: "edit" } | { name: "review"; psbt: Uint8Array; plan: TxPlan } | { name: "signed"; signed: Signed } | { name: "sent"; txid: string }
+/** signed.psbt: the reviewed PSBT, for re-checking the signatures against the outputs it spends */
+export type Step = { name: "edit" } | { name: "review"; psbt: Uint8Array; plan: TxPlan } | { name: "signed"; signed: Signed; psbt?: Uint8Array } | { name: "sent"; txid: string }
 
 /** UTXOs of a snapshot as spendable coins (with their derivation position). */
 export function coinsOf(s?: Snapshot) {
@@ -89,7 +92,7 @@ export function useTxFlow(chain: Chain, onSent?: (txid: string) => void) {
       run("Signing refused", async () => {
         const p2mr = step.name === "review" ? step.plan.p2mr : undefined
         const signed = await api<Signed>("/api/sign", { walletId: wallet.wallet?.id, chain, psbt: base64.encode(psbt), password, p2mr })
-        setStep({ name: "signed", signed })
+        setStep({ name: "signed", signed, psbt })
       }),
     broadcast: (signed: Signed) =>
       run("Broadcast failed", async () => {
@@ -132,7 +135,7 @@ export function TxDialog({ flow, chain, doneLabel = "New payment", onClose }: { 
   const needsPassword = !!wallet.wallet?.needsPassword
   const watchOnly = wallet.watchOnly
   const onSign = flow.sign
-  const onSigned = (signed: Signed) => flow.setStep({ name: "signed", signed })
+  const onSigned = (signed: Signed) => flow.setStep({ name: "signed", signed, psbt: step.name === "review" ? step.psbt : undefined })
   const onBroadcast = flow.broadcast
   const unit = useUnit()
   const meta = CHAINS[chain]
@@ -184,6 +187,7 @@ export function TxDialog({ flow, chain, doneLabel = "New payment", onClose }: { 
 
         {step.name === "signed" && (
           <>
+            {meta.p2mr && step.psbt && <SignedCheck hex={step.signed.hex} psbt={step.psbt} />}
             <div className="flex flex-col items-center gap-3">
               {step.signed.hex.length <= 2900 ? (
                 <QrImage value={step.signed.hex} />
@@ -215,6 +219,11 @@ export function TxDialog({ flow, chain, doneLabel = "New payment", onClose }: { 
             <div className="flex flex-col items-center gap-3 py-2 text-center">
               <CheckCircle2Icon className="size-12 text-emerald-600 dark:text-emerald-400 motion-safe:animate-in motion-safe:zoom-in-50" />
               <code className="max-w-full font-mono text-xs break-all text-muted-foreground">{step.txid}</code>
+              {meta.p2mr && (
+                <Link href={`/transactions/${step.txid}`} className="text-sm underline underline-offset-4" onClick={onClose}>
+                  See how each input unlocked
+                </Link>
+              )}
             </div>
             <DialogFooter className="flex-row gap-2">
               <Button asChild variant="outline" className="flex-1">

@@ -1,7 +1,8 @@
 "use client"
 
+import Link from "next/link"
 import { useRef, useState } from "react"
-import { AlertTriangleIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon } from "lucide-react"
+import { AlertTriangleIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon, NetworkIcon, QrCodeIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -14,7 +15,9 @@ import { useWallet } from "@/components/wallet-provider"
 import { CHAINS, hasData, nextUnused } from "@/lib/wallet"
 
 export default function ReceivePage() {
-  const { snapshots, path, settings, chains, chain, pairs, wallet, family } = useWallet()
+  const { snapshots, path, settings, chains, chain, pairs, wallet, family, account } = useWallet()
+  // SHRINCSNET: an address opens its page (P2MR leaves, SHRINCS signatures); the QR button picks it here
+  const details = !!account?.p2mr
   const [offset, setOffset] = useState(0)
   /** address picked from the table; null = next unused (+ offset) */
   const [picked, setPicked] = useState<string | null>(null)
@@ -79,6 +82,13 @@ export default function ReceivePage() {
           <Button className="w-full" onClick={() => copy(current.address, "Address copied")}>
             <CopyIcon /> Copy address
           </Button>
+          {details && (
+            <Button asChild variant="outline" className="w-full">
+              <Link href={`/addresses/${current.address}`}>
+                <NetworkIcon /> P2MR leaves &amp; SHRINCS signatures
+              </Link>
+            </Button>
+          )}
         </CardContent>
       </Card>
 
@@ -110,14 +120,25 @@ export default function ReceivePage() {
                   </TableCell>
                   <TableCell>
                     <div className="flex flex-col gap-1">
-                      <button
-                        className="text-left font-mono text-xs hover:underline"
-                        aria-pressed={a.address === current.address}
-                        title="Show QR"
-                        onClick={() => pick(a.address)}
-                      >
-                        {shorten(a.address, 10)}
-                      </button>
+                      {details ? (
+                        <span className="flex items-center gap-1">
+                          <Link href={`/addresses/${a.address}`} className="font-mono text-xs hover:underline" title="Leaves and signatures">
+                            {shorten(a.address, 10)}
+                          </Link>
+                          <button className="text-muted-foreground hover:text-foreground" aria-pressed={a.address === current.address} aria-label="Show QR" title="Show QR" onClick={() => pick(a.address)}>
+                            <QrCodeIcon className="size-3.5" />
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          className="text-left font-mono text-xs hover:underline"
+                          aria-pressed={a.address === current.address}
+                          title="Show QR"
+                          onClick={() => pick(a.address)}
+                        >
+                          {shorten(a.address, 10)}
+                        </button>
+                      )}
                       <LabelEditor chain={chain} type="addr" target={a.address} value={a.label} />
                     </div>
                   </TableCell>

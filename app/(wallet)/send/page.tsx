@@ -29,6 +29,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { TxDialog, autoCandidates, coinsOf, useTxFlow } from "@/components/tx-dialog"
+import { ShrincsSigning } from "@/components/p2mr-signing"
 import { ModuleFrame } from "@/components/module-frame"
 import { viewsFor } from "@/modules"
 import { dataCapPair, minDataScript, replayPairs } from "@/lib/chains"
@@ -76,10 +77,12 @@ import { signatureSize } from "@/lib/shrincs"
 function P2mrModes({ keys, used, mode, onChange }: { keys: P2mrKeys; used: number; mode: P2mrMode; onChange: (m: P2mrMode) => void }) {
   const scheme = P2MR_SCHEMES[keys.scheme]
   const left = Math.max(SHRINCS_STATEFUL - used, 0)
+  // waystone: every PQC signature is P-521 + SHRINCS (132 more bytes)
+  const [pqc, extra] = keys.scheme === "waystone" ? ["P-521 + SHRINCS", 132] : ["SHRINCS", 0]
   const options: [P2mrMode, string, string][] = [
-    ["stateful", "SHRINCS, stateful", left ? `${left} of ${SHRINCS_STATEFUL} left · ${signatureSize(SHRINCS_STRUCTURE, used)} B signature, each counter used once` : "used up: signs statelessly"],
-    ["stateless", "SHRINCS, stateless", `${signatureSize(SHRINCS_STRUCTURE, null)} B signature, no state to keep · slow to sign`],
-    ["ecc", `${scheme.ecc} (ECC leaf)`, keys.scheme === "delving" ? "small, not post-quantum · refused once the Tripwire trips" : "small, not post-quantum"],
+    ["stateful", `${pqc}, stateful`, left ? `${left} of ${SHRINCS_STATEFUL} left · ${signatureSize(SHRINCS_STRUCTURE, used) + extra} B signature, each counter used once` : "used up: signs statelessly"],
+    ["stateless", `${pqc}, stateless`, `${signatureSize(SHRINCS_STRUCTURE, null) + extra} B signature, no state to keep · slow to sign`],
+    ["ecc", `${scheme.ecc} (ECC leaf)`, { tapscript: "small, not post-quantum", waystone: "small, not post-quantum · SHRINCSNET's 0xc4 leaf, refused once its Tripwire trips" }[keys.scheme]],
   ]
   return (
     <div className="flex flex-col gap-2 rounded-lg border p-3">
@@ -651,6 +654,7 @@ function SendForm({ chain, snap, mode, preselect }: { chain: Chain; snap: Snapsh
             </CardHeader>
           </Card>
         )}
+        {wallet.account?.p2mr && <ShrincsSigning chain={chain} snap={snap} account={wallet.account} plan={plan} mode={p2mrMode} rate={rate} />}
       </div>
 
       <div className="flex flex-col gap-4 lg:sticky lg:top-20 lg:self-start">

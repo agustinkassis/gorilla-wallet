@@ -4,13 +4,13 @@ import { HDKey } from "@scure/bip32"
 import { bytesToHex } from "@noble/hashes/utils.js"
 import { mnemonicToSeedSync, validateMnemonic } from "@scure/bip39"
 import { wordlist } from "@scure/bip39/wordlists/english.js"
-import { FAMILIES, familyPath, type Family } from "@/lib/chains"
+import { CHAINS, CHAIN_IDS, FAMILIES, familyPath, type Family } from "@/lib/chains"
 import { config } from "@/lib/server/config"
 import { accountDescriptors } from "@/lib/descriptors"
 import { db } from "@/lib/server/db"
 import { isLocked, seal, unseal } from "@/lib/server/secret"
 import { DERIVATION_PATH, parseAccountKey, type Account, type WalletInfo, type WalletKind } from "@/lib/wallet"
-import { p521AccountSecret, shrincsSeed, SHRINCS_STRUCTURE, P2MR_SCHEMES, type P2mrKeys, type P2mrScheme } from "@/lib/p2mr"
+import { p521AccountSecret, shrincsSeed, SHRINCS_STRUCTURE, P2MR_SCHEMES, usesP521, type P2mrKeys, type P2mrScheme } from "@/lib/p2mr"
 import { accountPublic } from "@/lib/p521"
 import { keygen } from "@/lib/shrincs"
 
@@ -38,7 +38,7 @@ const rootOf = (mnemonic: string, passphrase: string): Root => {
 /** P2MR public keys of a SHRINCSNET account (SHRINCS keygen: about half a second). */
 function p2mrKeys(seed: Uint8Array, path: string, scheme: P2mrScheme): P2mrKeys {
   const shrincs = bytesToHex(keygen(shrincsSeed(seed, path), SHRINCS_STRUCTURE).publicKey)
-  return scheme === "delving" ? { scheme, shrincs, p521: bytesToHex(accountPublic(p521AccountSecret(seed, path))) } : { scheme, shrincs }
+  return usesP521(scheme) ? { scheme, shrincs, p521: bytesToHex(accountPublic(p521AccountSecret(seed, path))) } : { scheme, shrincs }
 }
 /** An account's row: SHRINCSNET's also carries its P2MR keys, as JSON. */
 function accountAt({ seed, master }: Root, path: string, family: Family, scheme: P2mrScheme) {
@@ -84,7 +84,10 @@ async function loadAccounts() {
   const byWallet = new Map<string, Accounts>()
   for (const { walletId, family, xpub, path, fingerprint, p2mr, shrincsUsed } of await db.walletAccount.findMany()) {
     if (!byWallet.has(walletId)) byWallet.set(walletId, {})
-    byWallet.get(walletId)![family as Family] = { xpub, path, fingerprint, ...(p2mr && { p2mr: JSON.parse(p2mr) as P2mrKeys, shrincsUsed }) }
+    const keys = p2mr ? (JSON.parse(p2mr) as P2mrKeys) : undefined
+    // a scheme that no longer exists (delving): no account, so the wallet picks again (enableShrincs keeps its counter)
+    if (keys && !Object.hasOwn(P2MR_SCHEMES, keys.scheme)) continue
+    byWallet.get(walletId)![family as Family] = { xpub, path, fingerprint, ...(keys && { p2mr: keys, shrincsUsed }) }
   }
   return byWallet
 }
@@ -107,6 +110,17 @@ async function syncEnvWallet() {
   ])
 }
 
+/** A family's cached chain data: its addresses changed (a SHRINCSNET wallet of a removed scheme picking again). */
+const wipeFamily = (walletId: string, family: Family) => {
+  const chain = { in: CHAIN_IDS.filter((c) => CHAINS[c].family === family) }
+  return db.$transaction([
+    db.address.deleteMany({ where: { walletId, family } }),
+    db.addressState.deleteMany({ where: { walletId, chain } }),
+    db.utxo.deleteMany({ where: { walletId, chain } }),
+    db.tx.deleteMany({ where: { walletId, chain } }),
+    db.receiveCursor.deleteMany({ where: { walletId, family } }),
+  ])
+}
 const wipeCache = (walletId: string) =>
   db.$transaction([
     db.address.deleteMany({ where: { walletId } }),
@@ -123,7 +137,8 @@ async function addMissingAccounts(w: Row, accounts: Accounts, password: string, 
   if (!missing.length) return
   const { mnemonic, passphrase } = JSON.parse(await unseal(w.encSeed!, password)) as { mnemonic: string; passphrase: string }
   const data = accountsFor(rootOf(mnemonic, passphrase), ref.path, refFamily, missing, scheme).map((a) => ({ walletId: w.id, ...a }))
-  await db.walletAccount.createMany({ data })
+  // upsert: a SHRINCSNET row of a removed scheme is replaced, and its SHRINCS counter (shrincsUsed) stays: same key
+  await db.$transaction(data.map((a) => db.walletAccount.upsert({ where: { walletId_family: { walletId: w.id, family: a.family } }, create: a, update: a })))
 }
 
 /**
@@ -204,13 +219,15 @@ export async function unlockAccounts(id: unknown, password: unknown, family?: un
 
 /** A wallet's SHRINCSNET account, with the P2MR leaves the user chose: fixed for good, its addresses depend on it. */
 async function enableShrincs(w: WalletInfo, password: unknown, p2mr: unknown) {
-  if (typeof p2mr !== "string" || !Object.hasOwn(P2MR_SCHEMES, p2mr)) throw new WalletError("Unknown P2MR scheme: choose tapscript (HashCover) or delving")
+  if (typeof p2mr !== "string" || !Object.hasOwn(P2MR_SCHEMES, p2mr)) throw new WalletError("Unknown P2MR scheme: choose tapscript (HashCover) or waystone")
   const scheme = p2mr as P2mrScheme
   if (w.accounts.shrincs) return w
+  await wipeFamily(w.id, "shrincs") // nothing, unless a removed scheme's addresses were cached
   if (w.kind === "env") {
     const env = envSeed()!
     const [account] = accountsFor(env, config.derivationPath, "main", ["shrincs"], scheme)
-    await db.walletAccount.create({ data: { walletId: w.id, ...account } })
+    const data = { walletId: w.id, ...account }
+    await db.walletAccount.upsert({ where: { walletId_family: { walletId: w.id, family: "shrincs" } }, create: data, update: data })
   } else if (w.kind === "seed") {
     if (typeof password !== "string") throw new WalletError("Enter the wallet password")
     await addMissingAccounts((await db.wallet.findUniqueOrThrow({ where: { id: w.id } })) as Row, w.accounts, password, ["shrincs"], scheme)

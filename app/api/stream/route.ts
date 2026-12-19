@@ -34,8 +34,9 @@ export async function GET(req: Request) {
       }
       const send = (msg: StreamMessage) => write(`data: ${JSON.stringify(msg)}\n\n`)
 
-      send({ type: "wallets", wallets })
+      // settings first: the client takes the wallets message as "ready", and pages then read settings (chain, modules)
       send({ type: "settings", settings })
+      send({ type: "wallets", wallets })
       const subs = new Map<WalletSync, () => void>()
       const attach = () => {
         const active = new Set(currentSyncs())

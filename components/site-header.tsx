@@ -57,7 +57,9 @@ export function SiteHeader() {
   const incoming = pendingIncoming({ [chain]: snapshots[chain] }).length > 0
   const [, apps, moduleId, viewId] = pathname.split("/")
   const title =
-    NAV.find((n) => n.href === pathname)?.title ?? (apps === "apps" && moduleById(moduleId)?.views.find((v) => v.id === viewId)?.title) ?? "Gorilla Wallet"
+    NAV.find((n) => n.href === pathname)?.title ??
+    (apps === "apps" ? moduleById(moduleId)?.views.find((v) => v.id === viewId)?.title : apps === "addresses" && moduleId ? "Address" : apps === "transactions" && moduleId ? "Transaction" : apps === "utxos" && moduleId ? "Coin" : undefined) ??
+    "Gorilla Wallet"
   const npub = pubkey ? nip19.npubEncode(pubkey) : ""
   const name = profile?.display_name || profile?.name || shorten(npub, 6)
 

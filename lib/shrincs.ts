@@ -336,6 +336,22 @@ export function signatureSize(structure: Structure, counter: number | null) {
   return 1 + N + ceildiv(Math.min(depth, FXMSS_INDEX_BITS), 8) + 2 + C_SIZE + N * depth
 }
 
+/** Size of a signature from its first byte (255: stateless, else the stateful leaf's height), hash type not included. */
+export function signatureSizeOf(indicator: number) {
+  if (indicator === FXMSS_HEIGHT) return SL_SIGNATURE_SIZE
+  const depth = FXMSS_HEIGHT - indicator
+  return 1 + N + ceildiv(Math.min(depth, FXMSS_INDEX_BITS), 8) + 2 + C_SIZE + N * depth
+}
+
+/** The fields of the signature `counter` makes, in order, with their sizes (they add up to signatureSize). */
+export function signatureParts(structure: Structure, counter: number | null) {
+  const leaf = counter === null ? null : leafFor(structure, counter)
+  if (!leaf) return { stateless: true, depth: 0, parts: [["marker", 1], ["R", N], ["fors", FORS_SIG], ["hypertree", HT_SIG]] as const }
+  const depth = FXMSS_HEIGHT - leaf.height
+  const index = ceildiv(Math.min(depth, FXMSS_INDEX_BITS), 8)
+  return { stateless: false, depth, parts: [["height", 1], ["R", N], ["index", index], ["grind", 2], ["wots", C_SIZE], ["auth", N * depth]] as const }
+}
+
 /**
  * Sign `message` under `ctx`. `counter`: the next unused stateful counter (the caller stores counter + 1 BEFORE releasing
  * the signature), or null for a stateless signature. `optRand` randomizes stateless signatures (default: deterministic).
