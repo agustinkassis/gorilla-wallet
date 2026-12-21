@@ -17,6 +17,7 @@ import {
   SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar"
+import { AppVersion } from "@/components/update"
 import { useWallet } from "@/components/wallet-provider"
 import { WalletSwitcher } from "@/components/wallet-switcher"
 import { CHAINS, pendingIncoming } from "@/lib/wallet"
@@ -144,9 +145,7 @@ export function AppSidebar() {
             )
           })}
         </SidebarMenu>
-        <p className="px-2 font-mono text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">
-          Gorilla Wallet v{process.env.APP_VERSION}
-        </p>
+        <AppVersion />
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>

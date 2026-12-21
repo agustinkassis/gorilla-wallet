@@ -23,6 +23,10 @@ Desktop builds are on the [Releases](https://github.com/agustinkassis/gorilla-wa
 macOS builds are signed with an Apple Developer ID and notarized, so they open without a warning. Windows installers
 are unsigned (More info → Run anyway); on Linux `chmod +x` the AppImage and run it.
 
+The app asks GitHub for the latest release when it opens and every 6 hours. When there is a newer one it offers it once,
+and an **Update available** button stays above the version at the bottom of the sidebar. In the desktop app **Update now**
+downloads it, checks its signature, installs it and relaunches; if that fails, the installer can still be downloaded.
+
 ## Run it locally
 
 Requires [git](https://git-scm.com), **Node 24** (see `.nvmrc`; [nvm](https://github.com/nvm-sh/nvm) makes it easy)
@@ -234,6 +238,23 @@ They are already set; this is how to set them up again (new certificate, renewed
 The Developer ID certificate expires after 5 years, and the Apple Developer Program needs renewing every year: an
 expired membership fails notarization.
 
+### Signed updates
+
+The desktop app only installs updates signed with the updater's own key (separate from Apple's), for the exact version
+announced. Its public half is `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`; the private half is a repository
+secret. To create them (once):
+
+```bash
+pnpm tauri signer generate -w ~/.tauri/gorilla-wallet.key    # asks for a password
+gh secret set TAURI_SIGNING_PRIVATE_KEY --repo agustinkassis/gorilla-wallet < ~/.tauri/gorilla-wallet.key
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo agustinkassis/gorilla-wallet    # prompts for it
+cat ~/.tauri/gorilla-wallet.key.pub                          # paste into pubkey
+```
+
+**Back up the key and its password.** Installed apps trust only that key: without it they can't update themselves again,
+and everyone has to install the next version by hand. The release job signs every package and publishes `latest.json`, the
+manifest the app reads (`scripts/latest-json.mjs`); it fails if the secret and `pubkey` don't match.
+
 ### Releasing
 
 Every release ships the same installers: macOS (arm64, x64), Windows (x64, arm64), Linux (x64, arm64).
@@ -252,8 +273,9 @@ Every release ships the same installers: macOS (arm64, x64), Windows (x64, arm64
    replaces the files of an existing draft). A failure that needs a code fix: delete the tag
    (`git push --delete origin v0.1.1 && git tag -d v0.1.1`), fix on `main` and tag again.
 4. Open the draft on [Releases](https://github.com/agustinkassis/gorilla-wallet/releases), review the generated notes
-   and files (10 installers: two `.dmg`, two `-setup.exe`, and an AppImage, `.deb` and `.rpm` per Linux arch, plus the
-   social image `gorilla-wallet-v<version>-landscape.png`), and **Publish release**.
+   and files (10 installers: two `.dmg`, two `-setup.exe`, and an AppImage, `.deb` and `.rpm` per Linux arch; the macOS
+   updates, two `.app.tar.gz`; `latest.json`; and the social image `gorilla-wallet-v<version>-landscape.png`), and
+   **Publish release**: from then on installed apps offer it.
 5. Announce it with the social images (see [docs/SOCIAL.md](docs/SOCIAL.md)): the landscape one is already in the
    release; `pnpm social` makes the square one. Update their features in `docs/social/template.html` before tagging.
 

@@ -9,6 +9,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 open = "5"
+serde_json = "1" # tauri.conf.json → plugins
+tauri-plugin-updater = "2.14"
 
 [profile.release]
 strip = true

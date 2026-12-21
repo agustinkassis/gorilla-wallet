@@ -124,11 +124,14 @@ jobs:
         run: |
           [ "$GITHUB_REF" = refs/heads/main ] && exec pnpm tauri build --no-bundle
           if [ "$RUNNER_OS" = Linux ]; then
-            # Tauri's RPM step is single-threaded and slow (~5 min, even with zstd): package it next to deb + AppImage
+            # Tauri's RPM step is single-threaded and slow (~5 min, even with zstd): package it next to deb + AppImage.
+            # On its own copy: bundling writes the package type into the binary, which the updater reads to pick a file
             pnpm tauri build --no-bundle
-            pnpm tauri bundle --bundles rpm & rpm=$!
+            mkdir -p rpm/release && cp src-tauri/target/release/gorilla-wallet rpm/release/
+            CARGO_TARGET_DIR="$PWD/rpm" pnpm tauri bundle --bundles rpm & rpm=$!
             pnpm tauri bundle --bundles deb,appimage --verbose
-            wait $rpm; exit
+            wait $rpm
+            mkdir -p src-tauri/target/release/bundle && mv rpm/release/bundle/rpm src-tauri/target/release/bundle/; exit
           fi
           pnpm tauri build --verbose && exit 0
           [ "$RUNNER_OS" = macOS ] || exit 1
@@ -147,6 +150,15 @@ jobs:
           spctl --assess --type exec -vv "src-tauri/target/release/bundle/macos/Gorilla Wallet.app"
           xcrun stapler validate "src-tauri/target/release/bundle/macos/Gorilla Wallet.app"
 
+      # What the updater installs on macOS: the notarized .app itself. No AppleDouble files: they'd break its signature
+      - name: Package the update
+        if: runner.os == 'macOS' && github.ref != 'refs/heads/main'
+        run: |
+          v=$(node -p 'require("./package.json").version')
+          a=$(uname -m | sed 's/x86_64/x64/; s/arm64/aarch64/')
+          cd src-tauri/target/release/bundle/macos
+          COPYFILE_DISABLE=1 tar -czf "Gorilla Wallet_${v}_${a}.app.tar.gz" "Gorilla Wallet.app"
+
       - name: Remove signing material
         if: always() && runner.os == 'macOS'
         run: |
@@ -160,6 +172,7 @@ jobs:
           if-no-files-found: error
           path: |
             src-tauri/target/release/bundle/dmg/*.dmg
+            src-tauri/target/release/bundle/macos/*.app.tar.gz
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/rpm/*.rpm
@@ -177,12 +190,31 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - uses: actions/checkout@v5
+        with:
+          path: repo
+      - uses: pnpm/action-setup@v5
+        with:
+          package_json_file: repo/package.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: repo/.nvmrc
+      # latest.json: every package signed with the updater's key, which only this step sees (README → Signed updates)
+      - name: Sign the updates
+        working-directory: repo
+        run: |
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::No TAURI_SIGNING_PRIVATE_KEY secret"; exit 1; }
+          pnpm install --frozen-lockfile --ignore-scripts
+          node scripts/latest-json.mjs ../dist
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       # artifacts keep their bundle folders (dmg/, nsis/, appimage/…); file names have spaces.
       # A re-run (or a release drafted by hand for this tag) gets its files replaced instead of failing.
       - run: |
           mapfile -d '' files < <(find dist -type f -print0)
-          if [ "${#files[@]}" -ne 10 ]; then  # 2 dmg, 2 exe, AppImage + deb + rpm per Linux arch
-            echo "::error::Expected 10 installers, got ${#files[@]}"
+          if [ "${#files[@]}" -ne 13 ]; then  # 2 dmg, 2 app.tar.gz, 2 exe, AppImage + deb + rpm per Linux arch, latest.json
+            echo "::error::Expected 13 files, got ${#files[@]}"
             exit 1
           fi
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
@@ -196,9 +228,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
       # the landscape social image (docs/SOCIAL.md), with this tag's version, next to the installers
-      - uses: actions/checkout@v5
-        with:
-          path: repo
       - name: Social image
         working-directory: repo
         run: |
