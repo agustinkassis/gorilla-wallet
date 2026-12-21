@@ -47,6 +47,7 @@ import { headerTime } from "../lib/server/watcher"
 import { signWith, type SignContext } from "../lib/server/sign-core"
 import { validateBroadcast } from "../lib/server/broadcast"
 import { moduleFetch, storageGet, storageSet } from "../lib/server/modules"
+import { isNewer, updateFrom } from "../lib/update"
 import { MODULE_ID, type ModuleManifest } from "../lib/modules/types"
 import { MODULES } from "../modules"
 import { UIS } from "../modules/ui"
@@ -633,6 +634,21 @@ const throws = async (fn: () => unknown, re: RegExp) => {
   assert.equal(again.accounts.shrincs?.shrincsUsed, 8, "the SHRINCS counter survives the new choice")
   assert.equal(await db.address.count({ where: { walletId: chosen.id, family: "shrincs" } }), 0, "old addresses dropped")
   await deleteWallet(chosen.id)
+
+  // --- Updates: only newer releases, this system's installer, links to our repo only -------------
+  assert.ok(isNewer("v0.10.0", "0.9.9") && isNewer("1.0.0", "0.9.9") && !isNewer("v0.5.0", "0.5.0") && !isNewer("0.4.9", "0.5.0") && !isNewer("v0.6.0-rc1", "0.5.0"))
+  const page = "https://github.com/agustinkassis/gorilla-wallet/releases/"
+  const asset = (name: string) => ({ name, size: 1, browser_download_url: `${page}download/v0.6.0/${name}` })
+  const release = { tag_name: "v0.6.0", html_url: `${page}tag/v0.6.0`, body: "## Highlights\nNew\n\n## What's Changed\n* PR", assets: ["Gorilla.Wallet_0.6.0_aarch64.AppImage", "Gorilla.Wallet_0.6.0_aarch64.dmg", "Gorilla.Wallet_0.6.0_x64.dmg", "Gorilla.Wallet_0.6.0_x64-setup.exe"].map(asset) }
+  assert.match(updateFrom(release, "0.5.0", "darwin", "arm64")!.download!.url, /_aarch64\.dmg$/)
+  assert.match(updateFrom(release, "0.5.0", "win32", "x64")!.download!.url, /_x64-setup\.exe$/)
+  assert.equal(updateFrom(release, "0.5.0", "linux", "x64")!.download, null, "Linux picks a format on the release page")
+  assert.equal(updateFrom(release, "0.5.0", "linux", "x64")!.notes, "## Highlights\nNew")
+  assert.equal(updateFrom(release, "0.5.0", "darwin", "arm64")!.auto, false, "no signed manifest: by hand")
+  assert.equal(updateFrom({ ...release, assets: [asset("latest.json")] }, "0.5.0", "linux", "x64")!.auto, true)
+  assert.equal(updateFrom(release, "0.6.0", "darwin", "arm64"), null)
+  assert.equal(updateFrom({ ...release, html_url: "https://example.com/" }, "0.5.0", "darwin", "arm64"), null)
+  assert.equal(updateFrom({ ...release, assets: [{ ...asset("x_aarch64.dmg"), browser_download_url: "https://example.com/x_aarch64.dmg" }] }, "0.5.0", "darwin", "arm64")!.download, null)
 
   console.log("all checks passed")
 })().catch((e) => {

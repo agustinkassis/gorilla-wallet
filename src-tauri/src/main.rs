@@ -5,11 +5,15 @@ use std::{
     net::{TcpListener, TcpStream},
     path::Path,
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     thread::sleep,
     time::{Duration, Instant},
 };
-use tauri::{webview::NewWindowResponse, window::Color, AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{webview::NewWindowResponse, window::Color, AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_updater::UpdaterExt;
 
 /// Preferred port: a stable origin keeps the webview's localStorage (selected wallet, theme) across launches.
 const PORT: u16 = 47_291;
@@ -18,6 +22,8 @@ struct Server(Mutex<Option<Child>>);
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![install_update])
         .setup(|app| {
             let data = app.path().app_data_dir()?;
             fs::create_dir_all(&data)?;
@@ -75,9 +81,7 @@ fn main() {
         .expect("failed to start Gorilla Wallet")
         .run(|app, event| {
             if let RunEvent::Exit = event {
-                if let Some(mut child) = app.try_state::<Server>().and_then(|s| s.0.lock().unwrap().take()) {
-                    let _ = child.kill();
-                }
+                stop_server(app);
             }
         });
 }
@@ -99,6 +103,50 @@ fn start_server(server: &Path, data: &Path, port: u16) -> std::io::Result<Child>
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
     cmd.spawn()
+}
+
+/// Stops the server and waits for it, so its port and files are free.
+fn stop_server(app: &AppHandle) {
+    if let Some(mut child) = app.try_state::<Server>().and_then(|s| s.0.lock().unwrap().take()) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Downloads the latest release's update for this system, installs it and relaunches (components/update.tsx). The
+/// updater refuses anything not signed for that version with our key (tauri.conf.json → plugins.updater). The page gets
+/// the progress as `gorilla:update` events, 0 to 1. Only returns on failure, with the app still running as it was.
+#[tauri::command]
+async fn install_update(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("The update is already being installed".into());
+    }
+    let result = download_and_install(&app, &window).await;
+    RUNNING.store(false, Ordering::SeqCst);
+    // Windows stops the server just before its installer runs: if that then failed, relaunching brings the wallet back
+    let server_gone = app.state::<Server>().0.lock().unwrap().is_none();
+    if result.is_ok() || server_gone {
+        stop_server(&app);
+        app.restart();
+    }
+    result.map_err(|e| e.to_string())
+}
+
+async fn download_and_install(app: &AppHandle, window: &WebviewWindow) -> tauri_plugin_updater::Result<()> {
+    let handle = app.clone();
+    let updater = app.updater_builder().on_before_exit(move || stop_server(&handle)).build()?;
+    let update = updater.check().await?.ok_or(tauri_plugin_updater::Error::ReleaseNotFound)?;
+    let (mut done, mut shown) = (0, 0);
+    let progress = |chunk: usize, total: Option<u64>| {
+        done += chunk as u64;
+        let percent = total.filter(|t| *t > 0).map_or(0, |t| done * 100 / t);
+        if percent > shown {
+            shown = percent;
+            let _ = window.eval(format!("dispatchEvent(new CustomEvent('gorilla:update',{{detail:{}}}))", percent as f64 / 100.0));
+        }
+    };
+    update.download_and_install(progress, || {}).await
 }
 
 fn wait_for_server(app: &AppHandle, port: u16) -> Result<(), String> {

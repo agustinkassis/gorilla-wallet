@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "update",
+  "description": "The wallet's own pages (the bundled server on localhost) can ask the shell to install a signed update, and nothing else.",
+  "windows": ["main"],
+  "local": false,
+  "remote": { "urls": ["http://localhost:*"] },
+  "permissions": ["allow-install-update"]
+}
