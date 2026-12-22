@@ -8,7 +8,7 @@ import { PlanError } from "@/lib/tx"
 
 /**
  * POST {walletId, chain, psbt (base64), password?, p2mr?} → {hex, txid, fee, vsize}. Bitcoin: SIGHASH_ALL. Blake: SIGHASH_UNIFIED.
- * SHRINCSNET: p2mr picks the leaf, "stateful" (default) | "stateless" SHRINCS or "ecc".
+ * SHRINCSNET: p2mr picks the leaf, "stateful" (default) | "stateless" SHRINCS, or "ecc": the everyday one.
  * Software wallets need their password; watch-only wallets can't sign.
  */
 export async function POST(req: Request) {

@@ -6,7 +6,7 @@ import { mnemonicToSeedSync } from "@scure/bip39"
 import { RawTx, SigHash, Transaction, p2pkh, p2wpkh } from "@scure/btc-signer"
 import { secp256k1 } from "@noble/curves/secp256k1.js"
 import { sha256 } from "@noble/hashes/sha2.js"
-import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js"
+import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js"
 import { finalizeEvent, generateSecretKey, getPublicKey, nip98 } from "nostr-tools"
 import { CHAINS, familyPath, minDataScript, replayPairs, syncedChains } from "../lib/chains"
 import { addressScript, amountInput, deriveAddress, deriveAddresses, displayXpub, formatAmount, nextUnused, normalizeXpub, parseAccountKey, parseAmount, parseCoins, scriptHash, txEvents, type Snapshot, type Tx } from "../lib/wallet"
@@ -14,10 +14,9 @@ import { db } from "../lib/server/db"
 import { WrongPasswordError, isLocked, seal, unseal } from "../lib/server/secret"
 import { createSeedWallet, deleteWallet, importWatchWallet, listWallets, reserveShrincs, setFingerprint, signingAccount, unlockAccounts } from "../lib/server/wallets"
 import { checkShrincs } from "./check-shrincs"
-import { p2mrAt, p2mrPlan, p2mrSighash, p521AccountSecret, shrincsCounterOf, shrincsSeed, SHRINCS_STRUCTURE, type P2mrKeys } from "../lib/p2mr"
-import { accountPublic, verify as verifyP521 } from "../lib/p521"
-import { keygen as keygenShrincs, verify as verifyShrincs } from "../lib/shrincs"
-import { schnorr as secp256k1Schnorr } from "@noble/curves/secp256k1.js"
+import { leafFor, p2mrAt, p2mrModes, p2mrPlan, p521AccountSecret, readP2mrWitness, shrincsSeed, SHRINCS_STRUCTURE, verifyP2mrWitness, type P2mrKeys } from "../lib/p2mr"
+import { accountPublic } from "../lib/p521"
+import { keygen as keygenShrincs } from "../lib/shrincs"
 import {
   addressFor,
   buildPsbt,
@@ -528,7 +527,7 @@ const throws = async (fn: () => unknown, re: RegExp) => {
   assert.equal((await requireNostr(req(posted, "POST"), body))?.status, 401, "replayed write rejected")
   assert.equal((await requireNostr(req(await tokenFor(allowed, url, "POST"), "POST"), body))?.status, 401, "POST without payload tag rejected")
 
-  // --- SHRINCSNET P2MR: both schemes, the three signing paths, checked as consensus would --------
+  // --- SHRINCSNET P2MR: every scheme and signing path, checked as consensus would ---------------
   console.log("SHRINCS / P-521 vectors", checkShrincs())
   const p2mrSeed = mnemonicToSeedSync("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about")
   const p2mrMaster = HDKey.fromMasterSeed(p2mrSeed)
@@ -537,7 +536,8 @@ const throws = async (fn: () => unknown, re: RegExp) => {
   assert.equal(bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/0'")), "53db7e67240a169d815c5dcc06f71ac40f58d6bd6a04a063e7ce202ba405041c3b300f2957e7e00d3d0dc1bd8c5e14ec")
   assert.notEqual(bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/1'")), bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/0'")), "one SHRINCS key per account")
   const shrincsKey = keygenShrincs(shrincsSeed(p2mrSeed, "m/84'/1'/0'"), SHRINCS_STRUCTURE)
-  for (const scheme of ["tapscript", "waystone"] as const) {
+  for (const scheme of ["tapscript", "double", "always", "waystone"] as const) {
+    const shrincsKey = keygenShrincs(shrincsSeed(p2mrSeed, "m/84'/1'/0'", scheme), SHRINCS_STRUCTURE)
     const keys: P2mrKeys = { scheme, shrincs: bytesToHex(shrincsKey.publicKey), ...(scheme !== "tapscript" && { p521: bytesToHex(accountPublic(p521AccountSecret(p2mrSeed, "m/84'/1'/0'"))) }) }
     const xpubT = p2mrAccount.publicExtendedKey
     const own = deriveAddress({ xpub: xpubT, p2mr: keys }, 0, 2, "shrincs").address
@@ -552,7 +552,7 @@ const throws = async (fn: () => unknown, re: RegExp) => {
       { txid: fund.id, vout: 1, value: 30_000, address: deriveAddress({ xpub: xpubT, p2mr: keys }, 1, 0, "shrincs").address, change: 1, index: 0, height: 10 },
     ]
     let used = 0
-    for (const mode of ["stateful", "stateless", "ecc"] as const) {
+    for (const mode of p2mrModes(scheme)) {
       const plan = planTx({ chain: "shrincs", recipients: [{ address: deriveAddress({ xpub: xpubT, p2mr: keys }, 0, 9, "shrincs").address, amount: 210_000 }], candidates: coins, fee: feeAt(2), changeAddress: deriveAddress({ xpub: xpubT, p2mr: keys }, 1, 1, "shrincs").address, p2mr: p2mrPlan({ p2mr: keys, shrincsUsed: used }, mode) })
       assert.equal(plan.inputs.length, 2)
       assert.equal(plan.p2mr, mode)
@@ -580,24 +580,16 @@ const throws = async (fn: () => unknown, re: RegExp) => {
         outputs: Array.from({ length: tx.outputsLength }, (_, i) => ({ amount: tx.getOutput(i).amount!, script: tx.getOutput(i).script! })),
       }
       for (let i = 0; i < tx.inputsLength; i++) {
-        const [sig, script, control] = tx.getInput(i).finalScriptWitness!
+        const w = readP2mrWitness(tx.getInput(i).finalScriptWitness)!
         const coin = plan.inputs.find((c) => c.txid === bytesToHex(tx.getInput(i).txid!) && c.vout === tx.getInput(i).index)!
-        const tree = p2mrAt(keys, xpubT, coin.change, coin.index)
-        const leaf = mode === "ecc" ? tree.ecc : tree.pqc
-        assert.equal(bytesToHex(script), bytesToHex(leaf.script))
-        assert.equal(bytesToHex(control), bytesToHex(leaf.control))
-        const msg = p2mrSighash(unsigned, i, spent, leaf)
-        if (mode === "ecc" && scheme !== "tapscript") assert.ok(verifyP521(script.slice(1, 67), sig, msg), "P-521 leaf")
-        else if (mode === "ecc") assert.ok(secp256k1Schnorr.verify(sig, msg, script.slice(1, 33)), "secp256k1 leaf")
-        else {
-          const body = leaf.hashType ? sig.slice(0, -1) : sig
-          if (leaf.hashType) assert.equal(sig[sig.length - 1], 1, "0xc2: SIGHASH_ALL byte")
-          // waystone: P521(m) ‖ SHRINCS(m ‖ P521 sig), the P-521 key of this address after the SHRINCS one
-          const e = scheme === "waystone" ? body.slice(0, 132) : new Uint8Array()
-          if (scheme === "waystone") assert.ok(verifyP521(script.slice(51, 117), e, msg), "waystone: P-521 part")
-          assert.ok(verifyShrincs(concatBytes(msg, e), body.slice(e.length), leaf.ctx!, shrincsKey.publicKey), `SHRINCS ${scheme} ${mode}`)
-          assert.equal(shrincsCounterOf(sig, script), mode === "stateless" ? null : i, "stateful counters 0 and 1, never reused")
-        }
+        const leaf = leafFor(p2mrAt(keys, xpubT, coin.change, coin.index), mode)
+        assert.equal(bytesToHex(w.script), bytesToHex(leaf.script))
+        assert.equal(bytesToHex(w.control), bytesToHex(leaf.control))
+        assert.equal(bytesToHex(w.scriptPubKey), bytesToHex(spent[i].script), "the leaf proves the coin's root")
+        const expected = { schnorr: scheme === "double" || scheme === "always" || (scheme === "tapscript" && mode === "ecc"), p521: scheme !== "tapscript", shrincs: mode !== "ecc" }
+        for (const [alg, ok] of Object.entries(verifyP2mrWitness(w, unsigned, i, spent))) assert.equal(ok, expected[alg as keyof typeof expected] ? true : undefined, `${scheme} ${mode}: ${alg}`)
+        // stateful counters 0 and 1, never reused
+        assert.equal(w.counter, mode === "ecc" ? undefined : mode === "stateless" ? null : i)
       }
       // the fee estimate covered the real witness
       assert.ok(res.vsize <= plan.vsize, `${scheme} ${mode}: vsize ${res.vsize} within the estimate ${plan.vsize}`)
@@ -605,6 +597,7 @@ const throws = async (fn: () => unknown, re: RegExp) => {
       used = 0
     }
   }
+  assert.notEqual(bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/0'", "double")), bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/0'")), "another kind can't reuse one-time keys")
   // new wallets are created as always; SHRINCSNET waits for the user to pick its leaves, then keeps them
   const created = await createSeedWallet({ name: "check choice", mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about", family: "shrincs" })
   assert.equal(created.accounts.shrincs, undefined, "no SHRINCSNET account until its leaves are chosen")

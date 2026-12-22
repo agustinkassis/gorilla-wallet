@@ -70,24 +70,23 @@ import {
   type Snapshot,
 } from "@/lib/wallet"
 import { cn } from "@/lib/utils"
-import { P2MR_SCHEMES, SHRINCS_STATEFUL, SHRINCS_STRUCTURE, p2mrPlan, type P2mrKeys, type P2mrMode } from "@/lib/p2mr"
-import { signatureSize } from "@/lib/shrincs"
+import { P2MR_SCHEMES, SHRINCS_STATEFUL, p2mrModes, p2mrPlan, p2mrWitnessParts, type P2mrKeys, type P2mrMode } from "@/lib/p2mr"
 
-/** SHRINCSNET: sign through the SHRINCS leaf (stateful while counters last, or stateless) or the ECC one. */
+/** SHRINCSNET: sign through the SHRINCS leaf (stateful while counters last, or stateless) or the everyday one. */
 function P2mrModes({ keys, used, mode, onChange }: { keys: P2mrKeys; used: number; mode: P2mrMode; onChange: (m: P2mrMode) => void }) {
   const scheme = P2MR_SCHEMES[keys.scheme]
   const left = Math.max(SHRINCS_STATEFUL - used, 0)
-  // waystone: every PQC signature is P-521 + SHRINCS (132 more bytes)
-  const [pqc, extra] = keys.scheme === "waystone" ? ["P-521 + SHRINCS", 132] : ["SHRINCS", 0]
-  const options: [P2mrMode, string, string][] = [
-    ["stateful", `${pqc}, stateful`, left ? `${left} of ${SHRINCS_STATEFUL} left · ${signatureSize(SHRINCS_STRUCTURE, used) + extra} B signature, each counter used once` : "used up: signs statelessly"],
-    ["stateless", `${pqc}, stateless`, `${signatureSize(SHRINCS_STRUCTURE, null) + extra} B signature, no state to keep · slow to sign`],
-    ["ecc", `${scheme.ecc} (ECC leaf)`, { tapscript: "small, not post-quantum", waystone: "small, not post-quantum · SHRINCSNET's 0xc4 leaf, refused once its Tripwire trips" }[keys.scheme]],
-  ]
+  const size = (m: P2mrMode) => p2mrWitnessParts(keys.scheme, m, used).sig
+  const copy: Record<P2mrMode, [title: string, detail: string]> = {
+    ecc: ["Everyday", `${scheme.ecc} · ${size("ecc")} B to sign, not post-quantum${keys.scheme === "waystone" ? " · SHRINCSNET's 0xc4 leaf, refused once its Tripwire trips" : ""}`],
+    stateful: ["SHRINCS, stateful", left ? `${scheme.pqc} · ${left} of ${SHRINCS_STATEFUL} left · ${size("stateful")} B to sign, each counter used once` : "used up: signs statelessly"],
+    stateless: ["SHRINCS, stateless", `${scheme.pqc} · ${size("stateless")} B to sign, no state to keep · slow to sign`],
+  }
+  const options = p2mrModes(keys.scheme).map((m) => [m, ...copy[m]] as const)
   return (
     <div className="flex flex-col gap-2 rounded-lg border p-3">
-      <span className="text-xs font-medium text-muted-foreground">Sign with · {scheme.label}</span>
-      <div className="grid gap-2 sm:grid-cols-3">
+      <span className="text-xs font-medium text-muted-foreground">Sign with · {scheme.name}</span>
+      <div className={cn("grid gap-2", options.length > 2 ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
         {options.map(([m, title, detail]) => (
           <button
             key={m}
@@ -227,7 +226,9 @@ function SendForm({ chain, snap, mode, preselect }: { chain: Chain; snap: Snapsh
   const [coinGuard, setCoinGuard] = useState(!!coinPair && wallet.settings.replayGuard)
   const [message, setMessage] = useState("")
   // SHRINCSNET: which leaf signs, and so how big each input's witness is
-  const [p2mrMode, setP2mrMode] = useState<P2mrMode>("stateful")
+  const [pickedMode, setP2mrMode] = useState<P2mrMode>()
+  const modes = p2mrModes(wallet.account?.p2mr?.scheme ?? "tapscript")
+  const p2mrMode = pickedMode && modes.includes(pickedMode) ? pickedMode : modes[0]
   const p2mr = p2mrPlan(wallet.account, p2mrMode)
   const flow = useTxFlow(chain, (txid) => {
     const sidechain = depositTo?.sidechain

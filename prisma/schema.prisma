@@ -30,7 +30,7 @@ model WalletAccount {
   xpub        String
   path        String
   fingerprint Int
-  /// shrincs: JSON P2mrKeys {scheme tapscript|waystone, shrincs pubkey, p521 account key}, public
+  /// shrincs: JSON P2mrKeys {scheme tapscript|double|always|waystone, shrincs pubkey, p521 account key}, public
   p2mr        String?
   /// shrincs: SHRINCS stateful signatures released (the next counter): raised before any signature leaves the signer
   shrincsUsed Int     @default(0)

@@ -313,11 +313,12 @@ export type Check = { label: string; ok: boolean | undefined }
 export const leafPreimage = (version: number, script: Uint8Array) =>
   `${version.toString(16)} ‖ ${script.length.toString(16).padStart(2, "0")} ‖ ${bytesToHex(script.slice(0, 4))}…${bytesToHex(script.slice(-2))}`
 
-export function MerkleDiagram({ root, address, leaves, selected, onSelect }: { root: Uint8Array; address?: string; leaves: [MerkleLeaf, MerkleLeaf]; selected: 0 | 1; onSelect?: (i: 0 | 1) => void }) {
-  const first = leaves[0].hash.findIndex((x, j) => x !== leaves[1].hash[j])
-  const zeroFirst = first < 0 || leaves[0].hash[first] < leaves[1].hash[first]
-  const pathStroke = leaves[selected].pq ? "stroke-emerald-500" : "stroke-amber-500"
-  const LEAF_X = [20, 540]
+export function MerkleDiagram({ root, address, leaves, selected, onSelect }: { root: Uint8Array; address?: string; leaves: [MerkleLeaf] | [MerkleLeaf, MerkleLeaf]; selected: 0 | 1; onSelect?: (i: 0 | 1) => void }) {
+  const [a, b] = leaves
+  const first = b ? a.hash.findIndex((x, j) => x !== b.hash[j]) : -1
+  const zeroFirst = first < 0 || a.hash[first] < b!.hash[first]
+  const pathStroke = leaves[selected]!.pq ? "stroke-emerald-500" : "stroke-amber-500"
+  const LEAF_X = b ? [20, 540] : [280]
   const LEAF_W = 400
   return (
     <div className="overflow-x-auto">
@@ -328,7 +329,7 @@ export function MerkleDiagram({ root, address, leaves, selected, onSelect }: { r
           const on = i === selected
           return <path key={i} d={`M480 222 C480 250, ${x} 240, ${x} 272`} strokeWidth={on ? 3 : 1.5} strokeDasharray={on ? undefined : "5 4"} className={cn("fill-none", on ? pathStroke : "stroke-muted-foreground/50")} />
         })}
-        {leaves.map((_, i) => (
+        {b && leaves.map((_, i) => (
           <text key={i} x={LEAF_X[i] + 16} y={264} className="fill-muted-foreground text-[11px]">
             {(i === 0) === zeroFirst ? "smaller hash: goes 1st" : "larger hash: goes 2nd"}
           </text>
@@ -349,7 +350,7 @@ export function MerkleDiagram({ root, address, leaves, selected, onSelect }: { r
 
         <rect x={260} y={126} width={440} height={96} rx={12} strokeWidth={2} className={cn("fill-card", pathStroke)} />
         <text x={480} y={148} textAnchor="middle" className="fill-muted-foreground text-[11px] font-semibold tracking-wider uppercase">
-          Merkle root · TapBranch
+          Merkle root · {b ? "TapBranch" : "the only leaf's hash"}
         </text>
         {hexLines(root).map((line, i) => (
           <text key={i} x={480} y={170 + i * 16} textAnchor="middle" className="fill-indigo-600 font-mono text-[12px] dark:fill-indigo-400">
@@ -357,7 +358,7 @@ export function MerkleDiagram({ root, address, leaves, selected, onSelect }: { r
           </text>
         ))}
         <text x={480} y={212} textAnchor="middle" className="fill-muted-foreground font-mono text-[11px]">
-          SHA256(B ‖ B ‖ {zeroFirst ? "h₁ ‖ h₂" : "h₂ ‖ h₁"}), B = SHA256(&quot;TapBranch&quot;)
+          {b ? `SHA256(B ‖ B ‖ ${zeroFirst ? "h₁ ‖ h₂" : "h₂ ‖ h₁"}), B = SHA256("TapBranch")` : "root = h₁: a tree of one leaf has no branch"}
         </text>
 
         {leaves.map((l, i) => {
@@ -454,20 +455,27 @@ export function useShrincsUsage(chain: Chain, s: Snapshot | undefined, shrincs: 
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// What each wallet type puts in its two leaves, and an address's Merkle tree with both leaves known
+// What each wallet kind puts in its leaves, and an address's Merkle tree with every leaf known
 
 export type LeafSide = "ecc" | "pqc"
 /** tripwire: the badge, when SHRINCSNET's Tripwire can disable this leaf (0xc4) */
 export type LeafCopy = { title: string; alg: string; pq: boolean; tripwire?: string; note: string }
-export const SCHEME_COPY: Record<P2mrScheme, { name: string; tagline: string; ecc: LeafCopy; pqc: LeafCopy }> = {
+export const SCHEME_COPY: Record<P2mrScheme, { tagline: string; ecc?: LeafCopy; pqc: LeafCopy }> = {
+  double: {
+    tagline: "Double protection: everyday spends carry a secp256k1 and a P-521 signature, and the fallback leaf adds SHRINCS to both. Both leaves are Hashstone tapscript (0xc0).",
+    ecc: { title: "Everyday leaf", alg: "secp256k1 + P-521", pq: false, note: "Both keys must sign, so forging takes breaking both curves. P-521 is a much larger curve, but still not post-quantum." },
+    pqc: { title: "SHRINCS leaf", alg: "secp256k1 + P-521 + SHRINCS", pq: true, note: "The fallback: all three keys must sign. SHRINCS is hash-based, so this path holds even if both curves are broken." },
+  },
+  always: {
+    tagline: "Always SHRINCS: the address has a single leaf, and every spend carries a secp256k1, a P-521 and a SHRINCS signature.",
+    pqc: { title: "SHRINCS leaf", alg: "secp256k1 + P-521 + SHRINCS", pq: true, note: "The only way to spend: all three keys must sign. There's no cheaper path a quantum computer could go for, so leaked public keys don't put the coins at risk." },
+  },
   tapscript: {
-    name: "HashCover",
-    tagline: "Two ordinary tapscript leaves (0xc0): secp256k1 for everyday spends, and SHRINCS through HashCover's new OP_CHECKSHRINCS opcode.",
-    ecc: { title: "ECC leaf", alg: "Schnorr · secp256k1", pq: false, note: "The same key type as Taproot today: cheap, but a quantum computer that sees this key can forge its signatures." },
+    tagline: "Lowest fee: secp256k1 for everyday spends, and SHRINCS through OP_CHECKSHRINCS as the fallback. Both leaves are Hashstone tapscript (0xc0).",
+    ecc: { title: "Everyday leaf", alg: "Schnorr · secp256k1", pq: false, note: "The same key type as Taproot today: cheap, but a quantum computer that sees this key can forge its signatures." },
     pqc: { title: "SHRINCS leaf", alg: "OP_CHECKSHRINCS", pq: true, note: "OP_CHECKSHRINCS (0xd2) checks a SHRINCS signature inside a plain tapscript leaf. Every address of this wallet shares this leaf: they differ only in the ECC leaf." },
   },
   waystone: {
-    name: "Waystone",
     tagline:
       "Waystone is the Delving proposal revised and renamed, and it drops the Tripwire: P-521 alone, SHRINCS alone, or a hybrid where SHRINCS also signs the P-521 signature, so a hybrid spend holds if either one breaks. SHRINCSNET doesn't run Waystone itself: this wallet maps it onto SHRINCSNET's leaves.",
     ecc: {
@@ -484,22 +492,27 @@ export const SCHEME_COPY: Record<P2mrScheme, { name: string; tagline: string; ec
 /** `children`: below the diagram, about the picked leaf */
 export function MerkleCard({ scheme, tree, address, side, onSide, children }: { scheme: P2mrScheme; tree: P2mrTree; address: string; side: LeafSide; onSide: (s: LeafSide) => void; children?: React.ReactNode }) {
   const root = tree.script.slice(2)
-  const h = { ecc: leafHash(tree.ecc), pqc: leafHash(tree.pqc) }
-  const other: LeafSide = side === "ecc" ? "pqc" : "ecc"
-  const sibling = tree[side].control.slice(1)
-  const checks = [
-    { label: `TapLeaf(0x${tree[side].version.toString(16)}, script) = ${side === "ecc" ? "h₁" : "h₂"}`, ok: eq(h[side], leafHash(tree[side])) },
-    { label: `sibling in control block = ${other === "ecc" ? "h₁" : "h₂"}`, ok: eq(sibling, h[other]) },
-    { label: "TapBranch(h₁, h₂) = output root", ok: eq(tapBranch(h[side], sibling), root) },
-  ]
+  const { ecc } = tree
+  const h = { ecc: ecc && leafHash(ecc), pqc: leafHash(tree.pqc) }
+  const shown = side === "ecc" && ecc ? ecc : tree.pqc
+  const sibling = shown.control.slice(1)
+  const [mine, other] = shown === ecc ? ["h₁", "h₂"] : ["h₂", "h₁"]
+  const checks = ecc
+    ? [
+        { label: `TapLeaf(0x${shown.version.toString(16)}, script) = ${mine}`, ok: true },
+        { label: `sibling in control block = ${other}`, ok: eq(sibling, shown === ecc ? h.pqc : h.ecc!) },
+        { label: "TapBranch(h₁, h₂) = output root", ok: eq(tapBranch(leafHash(shown), sibling), root) },
+      ]
+    : [{ label: `TapLeaf(0x${shown.version.toString(16)}, script) = output root`, ok: eq(h.pqc, root) }]
   const leaf = (l: LeafSide): MerkleLeaf => {
-    const c = SCHEME_COPY[scheme][l]
+    const c = SCHEME_COPY[scheme][l]!
+    const { version, script } = tree[l]!
     return {
-      hash: h[l],
+      hash: h[l]!,
       title: c.title,
       pq: c.pq,
-      detail: `TapLeaf · version 0x${tree[l].version.toString(16)} · script ${tree[l].script.length} B · ${c.alg}`,
-      preimage: leafPreimage(tree[l].version, tree[l].script),
+      detail: `TapLeaf · version 0x${version.toString(16)} · script ${script.length} B · ${c.alg}`,
+      preimage: leafPreimage(version, script),
       status: l === side ? "this path reveals it" : "stays hidden · its hash goes in the control block",
     }
   }
@@ -508,16 +521,16 @@ export function MerkleCard({ scheme, tree, address, side, onSide, children }: { 
       <CardHeader>
         <CardTitle>Merkle tree</CardTitle>
         <CardDescription>
-          On chain this address is only a 32-byte root. Each leaf is one way to spend; click a leaf to follow its path up to the root.
+          On chain this address is only a 32-byte root. {ecc ? "Each leaf is one way to spend; click a leaf to follow its path up to the root." : "It has one leaf, the only way to spend, and the root is that leaf's hash."}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        <MerkleDiagram root={root} address={address} leaves={[leaf("ecc"), leaf("pqc")]} selected={side === "ecc" ? 0 : 1} onSelect={(i) => onSide(i ? "pqc" : "ecc")} />
+        <MerkleDiagram root={root} address={address} leaves={ecc ? [leaf("ecc"), leaf("pqc")] : [leaf("pqc")]} selected={shown === ecc || !ecc ? 0 : 1} onSelect={ecc && ((i) => onSide(i ? "pqc" : "ecc"))} />
         <Checks title="Proof check, recomputed here:" checks={checks} />
         <div className="flex flex-col gap-2">
           <Explain label="Why a tree, and not just a key?">
             A Taproot address shows a public key on chain from the day it&apos;s funded: exactly what a quantum computer needs. P2MR drops that key path. The chain sees only <Code>OP_2 &lt;root&gt;</Code>; a spend reveals one
-            leaf and its sibling&apos;s hash, enough to rebuild the root, and the other leaf stays hidden.
+            leaf{ecc ? " and its sibling's hash, enough to rebuild the root, and the other leaf stays hidden" : ", whose hash is the root"}.
           </Explain>
           <Explain label="How are these hashes made?">{LEAF_HASH_NOTE}</Explain>
         </div>
