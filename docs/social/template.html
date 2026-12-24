@@ -147,7 +147,10 @@
         .own .art {
           width: 60%;
           background-size: cover;
-          background-position: 80% center;
+          background-position: right -32px center;
+        }
+        .own h1 {
+          font-size: 46px; /* clear of the art's title */
         }
         .own .art::before {
           background: linear-gradient(90deg, var(--ink) 0%, rgba(18, 6, 7, 0.5) 12%, transparent 30%);
@@ -156,15 +159,18 @@
       @media (max-aspect-ratio: 4/3) {
         .own .art {
           height: 56%;
-          background-size: cover;
-          background-position: 78% center;
+          background-size: 1200px auto;
+          background-position: right top -55px;
+        }
+        .own .art::after {
+          inset: 86% 0 0;
         }
         /* this art has no lettering: the name goes back above the features */
         .own .brand {
           display: flex;
         }
         .own .panel {
-          top: 50%;
+          top: 51.5%;
         }
       }
 
@@ -222,15 +228,15 @@
       // ── Content: keep it to 7 short features (≈45 characters) so both layouts fit ──
       const TAGLINE = "Self-hosted Bitcoin wallet"
       // this release's art, relative to this file (docs/social/art/); empty: the splash cover
-      const ART = "art/shrincsnet.jpg"
+      const ART = "art/hashstone.jpg"
       const FEATURES = [
         ["Hashstone", " wallets in 3 flavours"],
-        ["Your pick", ": low fee, double or always SHRINCS"],
+        ["Compare each kind", " before you pick"],
         ["SHRINCSNET", ": ready for its new rules"],
         ["In-app updates", ", signed and verified"],
         ["Bitcoin, Blake, eCash", " and testnets"],
-        ["Air-gapped signing", " with animated QR PSBTs"],
-        ["Signed desktop app", " for macOS, Windows, Linux"],
+        ["Air-gapped signing", " with QR PSBTs"],
+        ["Signed apps", ": macOS, Windows, Linux"],
       ]
 
       // version comes from package.json through scripts/social.mjs (?v=0.2.0)
