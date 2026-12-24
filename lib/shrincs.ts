@@ -1,6 +1,5 @@
-// SHRINCS (draft BIP 0.2.0, bitcoin/bips#2407): stateful + stateless hash-based signatures, SHA-256 only.
-// A port of the reference implementation (shrincs-bip impl/shrincs.py @ 4a01ad55, as vendored by SHRINCSNET in
-// test/functional/test_framework/crypto/shrincs.py), checked against it and its vectors in scripts/check-shrincs.ts.
+// SHRINCS (BIP 363, bitcoin/bips#2407 at 19e39029f7, what SHRINCSNET runs): stateful + stateless hash-based signatures,
+// SHA-256 only. A port of the reference implementation (bip-0363/impl/shrincs.py), checked in scripts/check-shrincs.ts.
 // Naive like the reference (subtrees are recomputed, nothing is cached): a stateless signature is ~1.7M hashes.
 //
 // Keys: seckey 82 bytes = sk_seed ‖ sk_prf ‖ pk_seed ‖ sl_root ‖ sf_structure(shape, depth) ‖ sf_root; pubkey 48 bytes =
@@ -18,8 +17,8 @@ const XMSS_HEIGHT = 9
 const FORS_HEIGHT = 13
 const FORS_COUNT = 10
 export const FXMSS_HEIGHT = 255
-const BXMSS_MAX_DEPTH = 64
-const FXMSS_INDEX_BITS = 64
+const BXMSS_MAX_DEPTH = 32
+const FXMSS_INDEX_BITS = 32
 
 const ceildiv = (a: number, b: number) => Math.floor((a + b - 1) / b)
 const TW_COUNT1 = ceildiv(128, WOTS_TW_BITS) // 32
@@ -43,7 +42,7 @@ const LEAF_BYTES = ceildiv(XMSS_HEIGHT, 8)
 const SPHX_SIG = N + FORS_SIG + HT_SIG
 export const SL_SIGNATURE_SIZE = 1 + SPHX_SIG // 5777
 export const SF_SIGNATURE_SIZE_MIN = 1 + N + 1 + FXMSS_SIG_MIN // 548
-export const SF_SIGNATURE_SIZE_MAX = 1 + N + 8 + 2 + C_SIZE + N * FXMSS_HEIGHT // 4619
+export const SF_SIGNATURE_SIZE_MAX = 1 + N + 4 + 2 + C_SIZE + N * FXMSS_HEIGHT // 4615
 export const UNBALANCED = 0
 export const BALANCED = 1
 
