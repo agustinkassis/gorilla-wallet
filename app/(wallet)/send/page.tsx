@@ -78,7 +78,7 @@ function P2mrModes({ keys, used, mode, onChange }: { keys: P2mrKeys; used: numbe
   const left = Math.max(SHRINCS_STATEFUL - used, 0)
   const size = (m: P2mrMode) => p2mrWitnessParts(keys.scheme, m, used).sig
   const copy: Record<P2mrMode, [title: string, detail: string]> = {
-    ecc: ["Everyday", `${scheme.ecc} · ${size("ecc")} B to sign, not post-quantum${keys.scheme === "waystone" ? " · SHRINCSNET's 0xc4 leaf, refused once its Tripwire trips" : ""}`],
+    ecc: ["Everyday", `${scheme.ecc} · ${size("ecc")} B to sign, not post-quantum`],
     stateful: ["SHRINCS, stateful", left ? `${scheme.pqc} · ${left} of ${SHRINCS_STATEFUL} left · ${size("stateful")} B to sign, each counter used once` : "used up: signs statelessly"],
     stateless: ["SHRINCS, stateless", `${scheme.pqc} · ${size("stateless")} B to sign, no state to keep · slow to sign`],
   }

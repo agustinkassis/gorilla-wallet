@@ -12,7 +12,7 @@ import { fmt } from "@/components/p2mr-ui"
 import { P2MR_SCHEMES, SHRINCS_STATEFUL, p2mrWitnessSize, type P2mrMode, type P2mrScheme } from "@/lib/p2mr"
 import { cn } from "@/lib/utils"
 
-type Kind = Exclude<P2mrScheme, "waystone">
+type Kind = P2mrScheme
 type Algo = "secp256k1" | "P-521" | "SHRINCS"
 /** a layer signs every spend, waits as the fallback, or is broken in the scenario shown */
 type LayerState = "on" | "standby" | "broken"

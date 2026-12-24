@@ -22,13 +22,9 @@ import { formatAmount, type Chain } from "@/lib/wallet"
 type Where = "output" | "leaf"
 export type Token = { bytes: Uint8Array; name: string; note: string; tone: Tone; data?: boolean; parts?: Part[] }
 
-const P521_KEY: Part = { label: "P-521 key", size: 66, tone: "ecc", note: "x-only, this address's own" }
-const KEY_TYPE = (b: number, what: string): Part => ({ label: `0x0${b}`, size: 1, tone: "type", note: `key type: ${what}` })
-
 const CHECKSIG: Record<number, string> = {
-  0xc0: "pop the key and the signature, check a Schnorr signature on the key's curve (32 bytes: secp256k1, 66: P-521), push 1 if it's valid",
-  0xc4: "pop the key and the signature, check a Schnorr signature on the P-521 curve, push 1 if it's valid",
-  0xc2: "pop the key and the signature, read the key's first byte to pick the algorithm (0x01 SHRINCS, 0x03 SHRINCS + P-521), push 1 if it's valid",
+  0xc0: "pop the key and the signature, check a secp256k1 Schnorr signature, push 1 if it's valid",
+  0xc2: "pop the key and the signature, pick the algorithm by the key's length (32 bytes secp256k1, 48 SHRINCS, 66 P-521), push 1 if it's valid",
 }
 const OPS: Record<number, [name: string, note: string]> = {
   0x6a: ["OP_RETURN", "provably unspendable: what follows is data, not a lock"],
@@ -38,7 +34,6 @@ const OPS: Record<number, [name: string, note: string]> = {
   0xa9: ["OP_HASH160", "replace the top item with RIPEMD160(SHA256(item))"],
   0xad: ["OP_CHECKSIGVERIFY", "pop the key and the signature, check it as OP_CHECKSIG does, fail if it's invalid"],
   0xba: ["OP_CHECKSIGADD", "check a signature and add the result to a counter"],
-  0xd2: ["OP_CHECKSHRINCS", "Hashstone's opcode: pop the 48-byte key and the signature, check the SHRINCS signature, push 1 if it's valid"],
 }
 
 function dataToken(d: Uint8Array, where: Where, lead: string): Token {
@@ -53,9 +48,6 @@ function dataToken(d: Uint8Array, where: Where, lead: string): Token {
   if (d.length === 32) return t("secp256k1 key", "this address's own x-only key (BIP 32 from the xpub)", "ecc")
   if (d.length === 66) return t("P-521 key", "this address's own key, a child of the wallet's P-521 account key", "ecc")
   if (d.length === 48) return t("SHRINCS key", "the wallet's one SHRINCS public key, the same in every address", "sf", SHRINCS_KEY)
-  if (d.length === 49 && d[0] === 1) return t("0x01 ‖ SHRINCS key", "a key type byte, then the wallet's SHRINCS public key", "sf", [KEY_TYPE(1, "SHRINCS"), ...SHRINCS_KEY])
-  if (d.length === 115 && d[0] === 3)
-    return t("0x03 ‖ SHRINCS key ‖ P-521 key", "a key type byte, the wallet's SHRINCS key and this address's P-521 key: both must sign", "sf", [KEY_TYPE(3, "SHRINCS + P-521"), ...SHRINCS_KEY, P521_KEY])
   return t("data", `${d.length} bytes`, "sibling")
 }
 
@@ -79,7 +71,7 @@ export function disasm(script: Uint8Array, where: Where, version?: number): Toke
       const n = b - 0x50
       out.push(op(`OP_${n}`, !first ? `push the number ${n}` : n === 2 ? "witness version 2: a P2MR output, pay to Merkle root" : n === 1 ? "witness version 1: Taproot" : `witness version ${n}`, "type"))
     } else if (b === 0xac) out.push(op("OP_CHECKSIG", CHECKSIG[version ?? 0] ?? "pop a key and a signature, push 1 if the signature is valid", "type"))
-    else if (OPS[b]) out.push(op(OPS[b][0], OPS[b][1], b === 0xd2 ? "type" : "op"))
+    else if (OPS[b]) out.push(op(OPS[b][0], OPS[b][1]))
     else out.push(op(`OP_0x${b.toString(16).padStart(2, "0")}`, "not decoded here"))
     i++
   }
@@ -148,7 +140,7 @@ const ITEM = {
 }
 
 /** The signature a pushed key asks for, by the key's name in the disassembly */
-const sigFor = (key: string) => `${key.includes("P-521") && key.includes("SHRINCS") ? "P-521 ‖ SHRINCS" : key.includes("SHRINCS") ? "SHRINCS" : key.replace(" key", "")} signature`
+const sigFor = (key: string) => `${key.replace(" key", "")} signature`
 
 /** Step by step: the witness's signatures on the stack, the script's pushes, the checks. Null for scripts it can't run. */
 export function StackRun({ script, version, ok }: { script: Uint8Array; version: number; ok?: boolean }) {
@@ -169,7 +161,7 @@ export function StackRun({ script, version, ok }: { script: Uint8Array; version:
     } else if (t.name === "OP_CHECKSIGVERIFY" && stack.length >= 2) {
       stack = stack.slice(0, -2)
       frames.push({ op: t.name, note: "Pops both and checks the signature. A wrong one stops the script here; a good one leaves nothing.", stack })
-    } else if ((t.name === "OP_CHECKSIG" || t.name === "OP_CHECKSHRINCS") && stack.length >= 2) {
+    } else if (t.name === "OP_CHECKSIG" && stack.length >= 2) {
       stack = [...stack.slice(0, -2), ok === false ? { label: "0 · false", cls: ITEM.no } : { label: "1 · true", cls: ITEM.yes }]
       frames.push({ op: t.name, note: "Pops both, checks the signature against the key and the transaction's message, pushes the result.", stack })
     } else return null
@@ -210,12 +202,9 @@ export function StackRun({ script, version, ok }: { script: Uint8Array; version:
 /** The fields the signature will have, by wallet type, path and SHRINCS counter */
 export function plannedSigParts(scheme: P2mrScheme, mode: P2mrMode, counter: number): Part[] {
   const size = p2mrWitnessParts(scheme, mode, counter)
-  const hybrid = scheme === "waystone" && mode !== "ecc"
-  const p521: Part[] = size.p521 ? [{ label: "P-521 signature", size: size.p521, tone: "ecc", note: hybrid ? "e = P521(m), made first" : "R ‖ s" }] : []
   return [
-    ...(hybrid ? p521 : []),
     ...(size.shrincs ? shrincsParts(mode === "stateless" || counter >= SHRINCS_STATEFUL ? null : counter) : []),
-    ...(hybrid ? [{ label: "hash type", size: 1, tone: "type" as Tone, note: "0x01, SIGHASH_ALL: mandatory in a 0xc2 leaf" }] : p521),
+    ...(size.p521 ? [{ label: "P-521 signature", size: size.p521, tone: "ecc" as Tone, note: "R ‖ s" }] : []),
     ...(size.schnorr ? [{ label: "secp256k1 signature", size: size.schnorr, tone: "ecc" as Tone, note: "R.x ‖ s" }] : []),
   ]
 }
@@ -244,7 +233,6 @@ export function LeafDetail({ scheme, tree, side, revealed }: { scheme: P2mrSchem
         <span className="text-sm font-medium">{c.title}</span>
         <span className="font-mono text-xs text-muted-foreground">{c.alg}</span>
         <PathBadge label={c.pq ? "Post-quantum" : "Quantum-vulnerable"} pq={c.pq} />
-        {c.tripwire && <Badge variant="outline">{c.tripwire}</Badge>}
         {revealed !== undefined && (
           <span className="flex items-center gap-1 text-xs text-muted-foreground sm:ml-auto" title={revealed ? `Revealed on chain in ${revealed}` : "Only its hash is in the root"}>
             {revealed ? <EyeIcon className="size-3.5" /> : <EyeOffIcon className="size-3.5" />}
@@ -523,7 +511,7 @@ export function SignedCheck({ hex, psbt }: { hex: string; psbt: Uint8Array }) {
             ok = w.kind !== "unknown" && eq(w.scriptPubKey, spent[i].script) && Object.values(verifyP2mrWitness(w, unsigned, i, spent)).every((v) => v !== false)
           } catch {}
           out.push({
-            label: `#${i} · ${w.counter === undefined ? "Everyday leaf" : `${w.kind === "hybrid" ? "Hybrid" : "SHRINCS"} ${w.counter === null ? "stateless" : `key #${w.counter}`}`}`,
+            label: `#${i} · ${w.counter === undefined ? "Everyday leaf" : `SHRINCS ${w.counter === null ? "stateless" : `key #${w.counter}`}`}`,
             pq: w.counter !== undefined,
             bytes: w.sig.length,
             ok,

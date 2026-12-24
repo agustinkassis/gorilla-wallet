@@ -23,9 +23,6 @@ import { parseTxHex } from "@/lib/tx"
 import { cn } from "@/lib/utils"
 import { CHAINS, formatAmount, type AddressInfo, type Chain, type Snapshot } from "@/lib/wallet"
 
-/** SHRINCSNET enforces Hashstone's OP_CHECKSHRINCS and, later, its 66-byte P-521 keys (leaf 0xc0) from these heights */
-const CHECKSHRINCS_HEIGHT = 1850
-const P521_HEIGHT = 6990
 /** a P2WPKH input's witness today (72-byte signature worst case), for scale */
 const P2WPKH_WITNESS = 109
 
@@ -249,7 +246,6 @@ function StatusTiles({ scheme, s, info, activity }: { scheme: P2mrScheme; s: Sna
   const shrincsPublic = !!activity && (activity.counters.size > 0 || activity.stateless.length > 0)
   const funded = info.confirmed + info.unconfirmed > 0
   const ecc = P2MR_SCHEMES[scheme].ecc
-  const rules = scheme === "tapscript" ? CHECKSHRINCS_HEIGHT : P521_HEIGHT
   /** ok: true safe, false act on it, null a rule to know about */
   const rows: { ok: boolean | null; title: string; state: string; detail: React.ReactNode }[] = [
     !c.ecc
@@ -280,9 +276,7 @@ function StatusTiles({ scheme, s, info, activity }: { scheme: P2mrScheme; s: Sna
         "No spend has used SHRINCS yet. Revealing it is safe either way: it's hash-based."
       ),
     },
-    scheme !== "waystone"
-      ? { ok: s.height >= rules, title: "Hashstone rules", state: s.height >= rules ? "Active" : "Not active yet", detail: `SHRINCSNET enforces ${scheme === "tapscript" ? "OP_CHECKSHRINCS" : "OP_CHECKSHRINCS and P-521 keys in tapscript"} since block ${fmt(rules)}; the tip is ${fmt(s.height)}.` }
-      : { ok: null, title: "No Tripwire in Waystone", state: "SHRINCSNET's still guards 0xc4", detail: "Waystone has none. On SHRINCSNET only this wallet's P-521-only path (its 0xc4 leaf) would stop working if the network's Tripwire is spent; the hybrid leaf (0xc2) never would." },
+    { ok: true, title: "Hashstone rules", state: "Active", detail: `SHRINCSNET checks ${scheme === "tapscript" ? "SHRINCS" : "SHRINCS and P-521"} keys in 0xc2 leaves since its first block.` },
   ]
   return (
     <ul className="grid gap-3 md:grid-cols-3">
@@ -312,11 +306,10 @@ const TxLink = ({ txid }: { s?: Snapshot; txid: string }) => (
 // Spend paths: what each one puts in the witness, and how it is signed and checked
 
 function modeCopy(scheme: P2mrScheme, mode: P2mrMode, next: number) {
-  const hybrid = scheme === "waystone"
   if (mode === "stateful")
-    return { title: hybrid ? "Hybrid · stateful" : "SHRINCS · stateful", sub: next < SHRINCS_STATEFUL ? `next counter #${next} of ${SHRINCS_STATEFUL}` : "counters used up: signs statelessly", pq: true }
-  if (mode === "stateless") return { title: hybrid ? "Hybrid · stateless" : "SHRINCS · stateless", sub: "no counter, as many times as needed", pq: true }
-  return { title: `Everyday · ${P2MR_SCHEMES[scheme].ecc}`, sub: `cheapest, not post-quantum${hybrid ? ", SHRINCSNET's 0xc4 leaf" : ""}`, pq: false }
+    return { title: "SHRINCS · stateful", sub: next < SHRINCS_STATEFUL ? `next counter #${next} of ${SHRINCS_STATEFUL}` : "counters used up: signs statelessly", pq: true }
+  if (mode === "stateless") return { title: "SHRINCS · stateless", sub: "no counter, as many times as needed", pq: true }
+  return { title: `Everyday · ${P2MR_SCHEMES[scheme].ecc}`, sub: "cheapest, not post-quantum", pq: false }
 }
 
 function PathsCard({ scheme, tree, mode, onMode, next }: { scheme: P2mrScheme; tree: P2mrTree; mode: P2mrMode; onMode: (m: P2mrMode) => void; next: number }) {
@@ -392,38 +385,29 @@ function PathsCard({ scheme, tree, mode, onMode, next }: { scheme: P2mrScheme; t
 
 function Circuit({ scheme, tree, mode, next }: { scheme: P2mrScheme; tree: P2mrTree; mode: P2mrMode; next: number }) {
   const leaf = leafFor(tree, mode)
-  const hybrid = scheme === "waystone"
   const w = p2mrWitnessParts(scheme, mode, next)
   const stateless = mode === "stateless" || next >= SHRINCS_STATEFUL
-  const ctx = !hybrid ? 'context "bitcoin/tapscript"' : "empty context"
   const steps: { title: string; detail: string; tone: Tone }[] = [
     {
       title: "Message",
-      detail: `BIP 341 sighash of the tx, bound to this leaf: ${leaf.algs && leaf.algs.length > 1 ? "each key type signing its own version of it" : `key_version 0x${leaf.keyVersion.toString(16).padStart(2, "0")}`}, ${leaf.hashType ? "SIGHASH_ALL" : "SIGHASH_DEFAULT"}.`,
+      detail: `BIP 341 sighash of the tx, bound to this leaf: ${leaf.algs.length > 1 ? "each key type signing its own version of it" : `key_version 0x${leaf.keyVersion.toString(16).padStart(2, "0")}`}, SIGHASH_DEFAULT.`,
       tone: "type",
     },
     ...(w.schnorr ? [{ title: "Schnorr secp256k1", detail: `This address's secp256k1 key signs: ${w.schnorr} B.`, tone: "ecc" as Tone }] : []),
-    ...(w.p521 && !(hybrid && mode !== "ecc") ? [{ title: "Schnorr P-521", detail: `This address's P-521 key signs: ${w.p521} B.`, tone: "ecc" as Tone }] : []),
+    ...(w.p521 ? [{ title: "Schnorr P-521", detail: `This address's P-521 key signs: ${w.p521} B.`, tone: "ecc" as Tone }] : []),
     ...(mode === "ecc"
       ? []
       : [
-          ...(hybrid ? [{ title: "P-521 first", detail: "This address's P-521 key signs the message: e, 132 B.", tone: "ecc" as Tone }] : []),
           {
             title: stateless ? "SHRINCS stateless" : `SHRINCS #${next}`,
-            detail: `${hybrid ? "Signs m ‖ e" : "Signs the message"}, ${ctx}. ${stateless ? "A FORS key certified by a 5-layer hypertree: no state to keep." : `One-time key #${next} and its path of ${signatureParts(SHRINCS_STRUCTURE, next).depth} hash${signatureParts(SHRINCS_STRUCTURE, next).depth > 1 ? "es" : ""} to sf_root.`} ${fmt(w.shrincs)} B.`,
+            detail: `Signs the message, context "bitcoin/tapscript". ${stateless ? "A FORS key certified by a 5-layer hypertree: no state to keep." : `One-time key #${next} and its path of ${signatureParts(SHRINCS_STRUCTURE, next).depth} hash${signatureParts(SHRINCS_STRUCTURE, next).depth > 1 ? "es" : ""} to sf_root.`} ${fmt(w.shrincs)} B.`,
             tone: (stateless ? "sl" : "sf") as Tone,
           },
         ]),
     { title: "Witness", detail: `[${w.items.length > 1 ? `${w.items.length} signatures` : "signature"}, leaf script, control block]: ${fmt(p2mrWitnessSize(scheme, mode, next))} B.`, tone: "op" },
     {
       title: "Node checks",
-      detail: `Hashes the leaf (version 0x${leaf.version.toString(16)}) ${tree.ecc ? " with the sibling hash up to" : ": it must be"} OP_2's root, then runs the script: ${
-        !hybrid
-          ? `${[w.schnorr && "OP_CHECKSIG", w.p521 && "OP_CHECKSIG", w.shrincs && "OP_CHECKSHRINCS"].filter((x, i, all) => x && all.indexOf(x) === i).join(" and ")} verif${w.items.length > 1 && w.shrincs ? "y" : "ies"} ${mode === "ecc" ? P2MR_SCHEMES[scheme].ecc : P2MR_SCHEMES[scheme].pqc}.`
-          : mode === "ecc"
-            ? "OP_CHECKSIG verifies P-521 (SHRINCSNET's 0xc4 leaf, refused there once its Tripwire trips; Waystone has no Tripwire)."
-            : "OP_CHECKSIG sees key type 0x03 and verifies both, P-521 and SHRINCS over m ‖ e."
-      }`,
+      detail: `Hashes the leaf (version 0x${leaf.version.toString(16)}) ${tree.ecc ? " with the sibling hash up to" : ": it must be"} OP_2's root, then runs the script: OP_CHECKSIG verifies ${mode === "ecc" ? P2MR_SCHEMES[scheme].ecc : P2MR_SCHEMES[scheme].pqc}.`,
       tone: "hash",
     },
   ]

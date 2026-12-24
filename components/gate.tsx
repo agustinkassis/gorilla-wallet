@@ -140,7 +140,7 @@ function EnableNetwork() {
               <li className="flex gap-2.5">
                 <HistoryIcon className="mt-0.5 size-4 shrink-0 text-foreground" />
                 <span>
-                  <b className="font-medium text-foreground">Restoring a wallet?</b> Pick the kind it had, or its coins won&apos;t show. Lowest fee was called HashCover.
+                  <b className="font-medium text-foreground">Restoring a wallet?</b> Pick the kind it had, or its coins won&apos;t show. Wallets set up before version 0.6 pick again: the network restarted with new rules.
                 </span>
               </li>
               <li className="flex gap-2.5">

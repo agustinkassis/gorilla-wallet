@@ -5,7 +5,7 @@ import { SigHash, Transaction, bip32Path, p2pkh, p2wpkh } from "@scure/btc-signe
 import { PlanError, depositOf, drivechainScript, hasReplayLockTime, outputRuleError, vsizeOf, type Ctip } from "@/lib/tx"
 import { SIGHASH_ALL_UNIFIED, unifiedSighash } from "@/lib/unified-sighash"
 import { CHAINS, type Chain } from "@/lib/chains"
-import { KEY_VERSION, leafFor, p2mrAt, p2mrSighash, type Alg, type P2mrKeys, type P2mrMode } from "@/lib/p2mr"
+import { KEY_VERSION, TAPSCRIPT_CTX, leafFor, p2mrAt, p2mrSighash, type Alg, type P2mrKeys, type P2mrMode } from "@/lib/p2mr"
 import * as p521 from "@/lib/p521"
 import * as shrincs from "@/lib/shrincs"
 
@@ -42,8 +42,7 @@ export type SignContext = {
  * BIP143 SIGHASH_ALL, or SIGHASH_UNIFIED (0x21) on chains that use it (Blake): chains without it reject those
  * signatures (replay protection). eCash transactions must carry its replay-protection nLockTime.
  * SHRINCSNET coins are P2MR (lib/p2mr): spent through the SHRINCS leaf (stateful: counters reserved first, never reused;
- * past the last one, or on request, stateless) or the everyday one. Each leaf asks for one signature per key in it;
- * waystone's SHRINCS leaf takes a single one, P-521 and a SHRINCS that covers it.
+ * past the last one, or on request, stateless) or the everyday one. Each leaf asks for one signature per key in it.
  * A BIP300 deposit (M5) may also spend its sidechain's current treasury, unsigned: the slot must be active (an inactive
  * slot's OP_DRIVECHAIN output is anyone-can-spend), and the new treasury must hold the old one plus the deposit.
  */
@@ -156,31 +155,21 @@ export async function signWith(chain: Chain, psbt: Uint8Array, ctx: SignContext)
     keys.forEach(({ i, change, index, privateKey }, n) => {
       const tree = p2mrAt(p2mrKeys, p2mr.xpub, change, index)
       const leaf = leafFor(tree, mode)
-      const shrincsSign = (msg: Uint8Array) => {
-        const sig = shrincs.sign(msg, leaf.ctx!, sk!, first === null ? null : first + n)
-        if (!shrincs.verify(msg, sig, leaf.ctx!, shrincs.publicKeyOf(sk!))) throw new SignError("SHRINCS signature self-check failed")
-        return sig
+      const sign: Record<Alg, (msg: Uint8Array) => Uint8Array> = {
+        secp256k1: (msg) => {
+          const sig = schnorr.sign(msg, privateKey, crypto.getRandomValues(new Uint8Array(32)))
+          if (!schnorr.verify(sig, msg, leaf.script.slice(1, 33))) throw new SignError("Signature self-check failed")
+          return sig
+        },
+        p521: (msg) => p521.signPacked(p521.childSecret(p521Account!, p2mr.chainCode, change, index), msg), // self-checked
+        shrincs: (msg) => {
+          const sig = shrincs.sign(msg, TAPSCRIPT_CTX, sk!, first === null ? null : first + n)
+          if (!shrincs.verify(msg, sig, TAPSCRIPT_CTX, shrincs.publicKeyOf(sk!))) throw new SignError("SHRINCS signature self-check failed")
+          return sig
+        },
       }
-      const p521Child = () => p521.childSecret(p521Account!, p2mr.chainCode, change, index)
-      let sigs: Uint8Array[]
-      if (leaf.algs) {
-        const sign: Record<Alg, (msg: Uint8Array) => Uint8Array> = {
-          secp256k1: (msg) => {
-            const sig = schnorr.sign(msg, privateKey, crypto.getRandomValues(new Uint8Array(32)))
-            if (!schnorr.verify(sig, msg, leaf.script.slice(1, 33))) throw new SignError("Signature self-check failed")
-            return sig
-          },
-          p521: (msg) => p521.signPacked(p521Child(), msg), // self-checked
-          shrincs: shrincsSign,
-        }
-        // the first key in the script checks the top of the stack: the last signature
-        sigs = leaf.algs.map((alg) => sign[alg](p2mrSighash(unsigned, i, spent, { ...leaf, keyVersion: KEY_VERSION[alg] }))).reverse()
-      } else {
-        // waystone: P521(m), then SHRINCS(m ‖ P521(m)), so SHRINCS also covers the P-521 signature (non-malleable)
-        const msg = p2mrSighash(unsigned, i, spent, leaf)
-        const e = p521.sign(p521Child(), msg) // self-checked
-        sigs = [mode === "ecc" ? e : concatBytes(e, shrincsSign(concatBytes(msg, e)), Uint8Array.of(leaf.hashType))]
-      }
+      // the first key in the script checks the top of the stack: the last signature
+      const sigs = leaf.algs.map((alg) => sign[alg](p2mrSighash(unsigned, i, spent, { ...leaf, keyVersion: KEY_VERSION[alg] }))).reverse()
       tx.updateInput(i, { finalScriptWitness: [...sigs, leaf.script, leaf.control] }, true)
     })
   } else if (!CHAINS[chain].unifiedSighash) {

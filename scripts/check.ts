@@ -533,10 +533,10 @@ const throws = async (fn: () => unknown, re: RegExp) => {
   const p2mrMaster = HDKey.fromMasterSeed(p2mrSeed)
   const p2mrAccount = p2mrMaster.derive("m/84'/1'/0'")
   // pinned: a change here moves every SHRINCSNET address, and restored wallets would no longer find their coins
-  assert.equal(bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/0'")), "53db7e67240a169d815c5dcc06f71ac40f58d6bd6a04a063e7ce202ba405041c3b300f2957e7e00d3d0dc1bd8c5e14ec")
-  assert.notEqual(bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/1'")), bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/0'")), "one SHRINCS key per account")
-  const shrincsKey = keygenShrincs(shrincsSeed(p2mrSeed, "m/84'/1'/0'"), SHRINCS_STRUCTURE)
-  for (const scheme of ["tapscript", "double", "always", "waystone"] as const) {
+  assert.equal(bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/0'", "tapscript")), "d855b84733087c59a6ad7ebdfacf3ab1e0f74cdca70ad45010f989f3b3103e404a50ec118d923b8d750121902bb7c4be")
+  assert.notEqual(bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/1'", "tapscript")), bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/0'", "tapscript")), "one SHRINCS key per account")
+  const shrincsKey = keygenShrincs(shrincsSeed(p2mrSeed, "m/84'/1'/0'", "tapscript"), SHRINCS_STRUCTURE)
+  for (const scheme of ["tapscript", "double", "always"] as const) {
     const shrincsKey = keygenShrincs(shrincsSeed(p2mrSeed, "m/84'/1'/0'", scheme), SHRINCS_STRUCTURE)
     const keys: P2mrKeys = { scheme, shrincs: bytesToHex(shrincsKey.publicKey), ...(scheme !== "tapscript" && { p521: bytesToHex(accountPublic(p521AccountSecret(p2mrSeed, "m/84'/1'/0'"))) }) }
     const xpubT = p2mrAccount.publicExtendedKey
@@ -597,30 +597,30 @@ const throws = async (fn: () => unknown, re: RegExp) => {
       used = 0
     }
   }
-  assert.notEqual(bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/0'", "double")), bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/0'")), "another kind can't reuse one-time keys")
+  assert.notEqual(bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/0'", "double")), bytesToHex(shrincsSeed(p2mrSeed, "m/84'/1'/0'", "tapscript")), "another kind can't reuse one-time keys")
   // new wallets are created as always; SHRINCSNET waits for the user to pick its leaves, then keeps them
   const created = await createSeedWallet({ name: "check choice", mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about", family: "shrincs" })
   assert.equal(created.accounts.shrincs, undefined, "no SHRINCSNET account until its leaves are chosen")
   assert.equal((await listWallets()).find((w) => w.id === created.id)?.accounts.shrincs, undefined, "not added on the way either")
   await throws(() => unlockAccounts(created.id, "", "shrincs", "p521"), /Unknown P2MR scheme/)
-  await throws(() => unlockAccounts(created.id, "", "shrincs", "delving"), /Unknown P2MR scheme/) // Waystone's earlier draft: gone
-  const chosen = await unlockAccounts(created.id, "", "shrincs", "waystone")
-  assert.equal(chosen.accounts.shrincs?.p2mr?.scheme, "waystone")
-  assert.equal(chosen.accounts.shrincs?.p2mr?.shrincs, bytesToHex(shrincsKey.publicKey))
-  assert.equal(chosen.accounts.shrincs?.p2mr?.p521, bytesToHex(accountPublic(p521AccountSecret(p2mrSeed, "m/84'/1'/0'"))), "waystone keeps a P-521 account key")
+  await throws(() => unlockAccounts(created.id, "", "shrincs", "waystone"), /Unknown P2MR scheme/) // gone
+  const chosen = await unlockAccounts(created.id, "", "shrincs", "double")
+  assert.equal(chosen.accounts.shrincs?.p2mr?.scheme, "double")
+  assert.equal(chosen.accounts.shrincs?.p2mr?.shrincs, bytesToHex(keygenShrincs(shrincsSeed(p2mrSeed, "m/84'/1'/0'", "double"), SHRINCS_STRUCTURE).publicKey))
+  assert.equal(chosen.accounts.shrincs?.p2mr?.p521, bytesToHex(accountPublic(p521AccountSecret(p2mrSeed, "m/84'/1'/0'"))), "double keeps a P-521 account key")
   assert.equal(chosen.accounts.shrincs?.xpub, chosen.accounts.test?.xpub, "same m/84'/1'/0' account")
   assert.equal(chosen.accounts.test?.p2mr, undefined, "other families stay P2WPKH")
-  assert.equal((await unlockAccounts(created.id, "", "shrincs", "tapscript")).accounts.shrincs?.p2mr?.scheme, "waystone", "the choice is fixed")
+  assert.equal((await unlockAccounts(created.id, "", "shrincs", "tapscript")).accounts.shrincs?.p2mr?.scheme, "double", "the choice is fixed")
   assert.equal(await reserveShrincs(chosen.id, 2, 0), 0)
   assert.equal(await reserveShrincs(chosen.id, 1, 7), 7, "the chain's floor wins")
   assert.equal((await listWallets()).find((w) => w.id === chosen.id)?.accounts.shrincs?.shrincsUsed, 8)
-  // a wallet made with the removed "delving" scheme: no SHRINCSNET account until it picks again, and the same SHRINCS
-  // key then keeps its counter, with none of the old addresses left in the cache
+  // a wallet made for SHRINCSNET's previous rules (no leaf version stored): no account until it picks again, and none of
+  // the old addresses left in the cache
   const row = { walletId_family: { walletId: chosen.id, family: "shrincs" } }
   const stored = await db.walletAccount.findUniqueOrThrow({ where: row })
-  await db.walletAccount.update({ where: row, data: { p2mr: JSON.stringify({ ...JSON.parse(stored.p2mr!), scheme: "delving" }) } })
+  await db.walletAccount.update({ where: row, data: { p2mr: JSON.stringify({ ...JSON.parse(stored.p2mr!), leaf: undefined }) } })
   await db.address.create({ data: { walletId: chosen.id, family: "shrincs", address: "tb1zold", change: 0, index: 0, scripthash: "00" } })
-  assert.equal((await listWallets()).find((w) => w.id === chosen.id)?.accounts.shrincs, undefined, "a removed scheme is no account")
+  assert.equal((await listWallets()).find((w) => w.id === chosen.id)?.accounts.shrincs, undefined, "an account of the previous rules is no account")
   const again = await unlockAccounts(chosen.id, "", "shrincs", "tapscript")
   assert.equal(again.accounts.shrincs?.p2mr?.scheme, "tapscript")
   assert.equal(again.accounts.shrincs?.p2mr?.p521, undefined)

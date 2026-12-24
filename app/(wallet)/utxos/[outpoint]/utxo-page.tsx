@@ -402,7 +402,7 @@ function RevealCard({ className, scheme, s, utxo, usage }: { className?: string;
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3">
           <div className="font-medium">Through the {c.pqc.title}</div>
           <p className="mt-1 text-xs text-muted-foreground">
-            Shows the wallet&apos;s SHRINCS key{{ tapscript: "", double: " and this address's secp256k1 and P-521 keys", always: " and this address's secp256k1 and P-521 keys", waystone: " and this address's P-521 key" }[scheme]}.{" "}
+            Shows the wallet&apos;s SHRINCS key{{ tapscript: "", double: " and this address's secp256k1 and P-521 keys", always: " and this address's secp256k1 and P-521 keys" }[scheme]}.{" "}
             {signed > 0 ? `It's public already: the wallet has signed ${signed} time${signed === 1 ? "" : "s"} with it.` : "Nothing has shown it yet."} A hash-based key gives a quantum
             computer nothing to work with.
           </p>
@@ -412,7 +412,6 @@ function RevealCard({ className, scheme, s, utxo, usage }: { className?: string;
           <p className="mt-1 text-xs text-muted-foreground">
             Shows this address&apos;s {P2MR_SCHEMES[scheme].ecc} key{scheme === "double" ? "s" : ""}. A quantum computer that sees {scheme === "double" ? "them" : "it"} could forge signatures for that leaf
             {others.length > 0 ? `, and this address still holds ${others.length} more coin${others.length === 1 ? "" : "s"}: spend them together, or through SHRINCS.` : "."}
-            {c.ecc.tripwire && " SHRINCSNET's Tripwire would also disable this leaf."}
           </p>
         </div>}
       </CardContent>

@@ -34,23 +34,23 @@ const KIND: Record<P2mrLeafKind, KindCopy> = {
     alg: "Schnorr · secp256k1 (BIP 340)",
     pq: false,
     wallet: "Lowest fee",
-    leaf: "0xc0 · tapscript",
-    note: "A plain tapscript leaf: cheap, but its key is now public, and a quantum computer that sees a key can forge its signatures.",
+    leaf: "tapscript",
+    note: "Cheap, but its key is now public, and a quantum computer that sees a key can forge its signatures.",
   },
-  hashcover: {
+  shrincs: {
     title: "SHRINCS leaf",
-    alg: "OP_CHECKSHRINCS (0xd2)",
+    alg: "SHRINCS",
     pq: true,
     wallet: "Lowest fee",
-    leaf: "0xc0 · tapscript",
-    note: "Hashstone's opcode checks a SHRINCS signature inside an ordinary tapscript leaf, with context \"bitcoin/tapscript\" and key_version 0x03.",
+    leaf: "0xc2 · Hashstone",
+    note: "OP_CHECKSIG sees a 48-byte key and checks a SHRINCS signature, with context \"bitcoin/tapscript\" and key_version 0x03.",
   },
   double: {
     title: "secp256k1 + P-521 leaf",
     alg: "Schnorr · secp256k1 and P-521",
     pq: false,
     wallet: "Double protection",
-    leaf: "0xc0 · tapscript",
+    leaf: "0xc2 · Hashstone",
     note: "Two signatures, one per curve: forging takes breaking both. Not post-quantum, and both keys are now public.",
   },
   triple: {
@@ -58,40 +58,16 @@ const KIND: Record<P2mrLeafKind, KindCopy> = {
     alg: "secp256k1 + P-521 + SHRINCS",
     pq: true,
     wallet: "Always SHRINCS / Double protection",
-    leaf: "0xc0 · tapscript",
+    leaf: "0xc2 · Hashstone",
     note: "Three independent signatures, over the same transaction: secp256k1, P-521 and SHRINCS. Forging this spend takes breaking all three.",
-  },
-  p521tap: {
-    title: "P-521 leaf",
-    alg: "Schnorr · P-521",
-    pq: false,
-    wallet: "Hashstone",
-    leaf: "0xc0 · tapscript",
-    note: "A 66-byte key in tapscript: Hashstone's P-521. Much harder to break than secp256k1, but not post-quantum.",
   },
   p521: {
     title: "P-521 leaf",
     alg: "Schnorr · P-521",
     pq: false,
-    wallet: "Waystone",
-    leaf: "0xc4 · ECC",
-    note: "The ECC leaf version. P-521 is much harder to break than secp256k1, but it isn't post-quantum, and SHRINCSNET's Tripwire would disable every 0xc4 spend.",
-  },
-  shrincs: {
-    title: "SHRINCS leaf",
-    alg: "OP_CHECKSIG · key type 0x01",
-    pq: true,
-    wallet: "SHRINCS-only key",
-    leaf: "0xc2 · PQC",
-    note: "In the PQC leaf version OP_CHECKSIG reads a key type prefix: 0x01 is SHRINCS. The hash type byte is mandatory here.",
-  },
-  hybrid: {
-    title: "Hybrid leaf",
-    alg: "OP_CHECKSIG · key type 0x03",
-    pq: true,
-    wallet: "Waystone",
-    leaf: "0xc2 · PQC",
-    note: "Key type 0x03: P-521 signs the message, then SHRINCS signs the message together with that P-521 signature. Forging it takes breaking both.",
+    wallet: "Hashstone",
+    leaf: "0xc2 · Hashstone",
+    note: "A 66-byte key: P-521. Much harder to break than secp256k1, but not post-quantum.",
   },
   unknown: { title: "Unknown leaf", alg: "not read here", pq: false, wallet: "—", leaf: "unknown", note: "A leaf this page doesn't decode: its Merkle proof is still checked below." },
 }
@@ -106,21 +82,14 @@ function sigParts(w: P2mrWitness): Part[] {
     const parts = shrincsParts(w.counter ?? null)
     return parts.reduce((n, p) => n + p.size, 0) === sigs.shrincs!.length ? parts : [{ label: "SHRINCS signature", size: sigs.shrincs!.length, tone: "sf" }]
   }
-  const hashType: Part[] = w.sig.length > (sigs.schnorr?.length ?? 0) + (sigs.p521?.length ?? 0) + (sigs.shrincs?.length ?? 0)
-    ? [{ label: "hash type", size: 1, tone: "type", note: `0x${w.hashType.toString(16).padStart(2, "0")}${w.hashType === 1 ? ", SIGHASH_ALL" : ""}` }]
-    : []
-  const p521: Part[] = sigs.p521 ? [{ label: "P-521 signature", size: 132, tone: "ecc", note: w.kind === "hybrid" ? "e = P521(m)" : "R.x ‖ s, 66 B each" }] : []
-  if (w.version === 0xc0 && w.kind !== "unknown") {
-    // one witness item per signature, each with a hash type of its own if it isn't the default
-    const type = (t = 0): Part[] => (t ? [{ label: "hash type", size: 1, tone: "type", note: `0x${t.toString(16).padStart(2, "0")}` }] : [])
-    return [
-      ...(sigs.shrincs ? [...shrincs(), ...type(w.hashTypes.shrincs)] : []),
-      ...(sigs.p521 ? [...p521, ...type(w.hashTypes.p521)] : []),
-      ...(sigs.schnorr ? [{ label: "secp256k1 signature", size: 64, tone: "ecc" as const, note: "R.x ‖ s" }, ...type(w.hashTypes.secp256k1)] : []),
-    ]
-  }
   if (w.kind === "unknown") return [{ label: "signature", size: w.sig.length, tone: "op" }]
-  return [...p521, ...(sigs.shrincs ? shrincs() : []), ...hashType]
+  // one witness item per signature, each with a hash type of its own if it isn't the default
+  const type = (t = 0): Part[] => (t ? [{ label: "hash type", size: 1, tone: "type", note: `0x${t.toString(16).padStart(2, "0")}` }] : [])
+  return [
+    ...(sigs.shrincs ? [...shrincs(), ...type(w.hashTypes.shrincs)] : []),
+    ...(sigs.p521 ? [{ label: "P-521 signature", size: 132, tone: "ecc" as const, note: "R.x ‖ s, 66 B each" }, ...type(w.hashTypes.p521)] : []),
+    ...(sigs.schnorr ? [{ label: "secp256k1 signature", size: 64, tone: "ecc" as const, note: "R.x ‖ s" }, ...type(w.hashTypes.secp256k1)] : []),
+  ]
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -559,8 +528,8 @@ function UnlockCard({ input }: { input: P2mrInput }) {
   const rootOk = rootOf(input)
   const sigChecks: Check[] = [
     ...(w.sigs.schnorr ? [{ label: "Schnorr secp256k1", ok: input.valid?.schnorr }] : []),
-    ...(w.sigs.p521 ? [{ label: w.kind === "hybrid" ? "P-521 signs m" : "P-521 Schnorr", ok: input.valid?.p521 }] : []),
-    ...(w.sigs.shrincs ? [{ label: w.kind === "hybrid" ? "SHRINCS signs m ‖ e" : "SHRINCS", ok: input.valid?.shrincs }] : []),
+    ...(w.sigs.p521 ? [{ label: "P-521 Schnorr", ok: input.valid?.p521 }] : []),
+    ...(w.sigs.shrincs ? [{ label: "SHRINCS", ok: input.valid?.shrincs }] : []),
   ]
   const allOk = rootOk && sigChecks.length > 0 && sigChecks.every((x) => x.ok)
   return (
@@ -596,13 +565,10 @@ function Steps({ input, rootOk }: { input: P2mrInput; rootOk?: boolean }) {
   const hex = (b?: Uint8Array) => (b ? bytesToHex(b) : "—")
   const verifyLine = {
     secp256k1: "OP_CHECKSIG checks the BIP 340 Schnorr signature against the 32-byte key",
-    hashcover: 'OP_CHECKSHRINCS pops the key and the signature: SHRINCS verify(m, sig, "bitcoin/tapscript", key)',
     double: "OP_CHECKSIGVERIFY checks the secp256k1 signature, then OP_CHECKSIG the P-521 one",
-    triple: "OP_CHECKSIGVERIFY checks the secp256k1 signature, then the P-521 one, and OP_CHECKSHRINCS the SHRINCS one",
-    p521tap: "OP_CHECKSIG sees a 66-byte key and checks a P-521 Schnorr signature",
-    p521: "OP_CHECKSIG checks a Schnorr signature on P-521 against the 66-byte key",
-    shrincs: "OP_CHECKSIG sees key type 0x01: SHRINCS verify(m, sig, empty context, key)",
-    hybrid: "OP_CHECKSIG sees key type 0x03: P-521 verify(m, e), then SHRINCS verify(m ‖ e, sig, empty context, key)",
+    triple: "OP_CHECKSIGVERIFY checks the secp256k1 signature, then the P-521 one, and OP_CHECKSIG the SHRINCS one",
+    p521: "OP_CHECKSIG sees a 66-byte key and checks a P-521 Schnorr signature",
+    shrincs: 'OP_CHECKSIG sees a 48-byte key: SHRINCS verify(m, sig, "bitcoin/tapscript", key)',
     unknown: "not checked here",
   }[w.kind]
   const siblings = `${w.path.length} sibling hash${w.path.length === 1 ? "" : "es"}`
@@ -791,8 +757,7 @@ function SignatureCard({ w }: { w: P2mrWitness }) {
       <CardHeader>
         <CardTitle>Signature{w.items.length > 1 ? "s" : ""}</CardTitle>
         <CardDescription>
-          {fmt(w.sig.length)} B{w.items.length > 1 ? ` in ${w.items.length} signatures` : ""}{sh ? (stateless ? ": SHRINCS stateless, no state needed" : `: SHRINCS stateful, one-time key #${counter}`) : ""}
-          {w.kind === "hybrid" ? ", after a 132-byte P-521 signature it also covers" : ""}.
+          {fmt(w.sig.length)} B{w.items.length > 1 ? ` in ${w.items.length} signatures` : ""}{sh ? (stateless ? ": SHRINCS stateless, no state needed" : `: SHRINCS stateful, one-time key #${counter}`) : ""}.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">

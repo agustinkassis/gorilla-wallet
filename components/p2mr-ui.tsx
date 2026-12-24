@@ -458,11 +458,10 @@ export function useShrincsUsage(chain: Chain, s: Snapshot | undefined, shrincs: 
 // What each wallet kind puts in its leaves, and an address's Merkle tree with every leaf known
 
 export type LeafSide = "ecc" | "pqc"
-/** tripwire: the badge, when SHRINCSNET's Tripwire can disable this leaf (0xc4) */
-export type LeafCopy = { title: string; alg: string; pq: boolean; tripwire?: string; note: string }
+export type LeafCopy = { title: string; alg: string; pq: boolean; note: string }
 export const SCHEME_COPY: Record<P2mrScheme, { tagline: string; ecc?: LeafCopy; pqc: LeafCopy }> = {
   double: {
-    tagline: "Double protection: everyday spends carry a secp256k1 and a P-521 signature, and the fallback leaf adds SHRINCS to both. Both leaves are Hashstone tapscript (0xc0).",
+    tagline: "Double protection: everyday spends carry a secp256k1 and a P-521 signature, and the fallback leaf adds SHRINCS to both. Both leaves are Hashstone's (0xc2).",
     ecc: { title: "Everyday leaf", alg: "secp256k1 + P-521", pq: false, note: "Both keys must sign, so forging takes breaking both curves. P-521 is a much larger curve, but still not post-quantum." },
     pqc: { title: "SHRINCS leaf", alg: "secp256k1 + P-521 + SHRINCS", pq: true, note: "The fallback: all three keys must sign. SHRINCS is hash-based, so this path holds even if both curves are broken." },
   },
@@ -471,21 +470,9 @@ export const SCHEME_COPY: Record<P2mrScheme, { tagline: string; ecc?: LeafCopy; 
     pqc: { title: "SHRINCS leaf", alg: "secp256k1 + P-521 + SHRINCS", pq: true, note: "The only way to spend: all three keys must sign. There's no cheaper path a quantum computer could go for, so leaked public keys don't put the coins at risk." },
   },
   tapscript: {
-    tagline: "Lowest fee: secp256k1 for everyday spends, and SHRINCS through OP_CHECKSHRINCS as the fallback. Both leaves are Hashstone tapscript (0xc0).",
+    tagline: "Lowest fee: secp256k1 for everyday spends, and SHRINCS as the fallback. Both leaves are Hashstone's (0xc2).",
     ecc: { title: "Everyday leaf", alg: "Schnorr · secp256k1", pq: false, note: "The same key type as Taproot today: cheap, but a quantum computer that sees this key can forge its signatures." },
-    pqc: { title: "SHRINCS leaf", alg: "OP_CHECKSHRINCS", pq: true, note: "OP_CHECKSHRINCS (0xd2) checks a SHRINCS signature inside a plain tapscript leaf. Every address of this wallet shares this leaf: they differ only in the ECC leaf." },
-  },
-  waystone: {
-    tagline:
-      "Waystone is the Delving proposal revised and renamed, and it drops the Tripwire: P-521 alone, SHRINCS alone, or a hybrid where SHRINCS also signs the P-521 signature, so a hybrid spend holds if either one breaks. SHRINCSNET doesn't run Waystone itself: this wallet maps it onto SHRINCSNET's leaves.",
-    ecc: {
-      title: "P-521 leaf",
-      alg: "Schnorr · P-521",
-      pq: false,
-      tripwire: "SHRINCSNET Tripwire",
-      note: "Waystone allows a P-521 key on its own, with no Tripwire. SHRINCSNET has no P-521-only key type in 0xc2, so this path is its 0xc4 leaf, which SHRINCSNET's Tripwire would disable. The hybrid leaf never depends on it.",
-    },
-    pqc: { title: "Hybrid leaf", alg: "OP_CHECKSIG · key type 0x03", pq: true, note: "SHRINCSNET's key type 0x03, SHRINCS + P-521 (Waystone hasn't fixed its bytes yet). SHRINCS signs the message together with the P-521 signature, so neither can be swapped for another." },
+    pqc: { title: "SHRINCS leaf", alg: "SHRINCS", pq: true, note: "OP_CHECKSIG sees a 48-byte key and checks a SHRINCS signature. Every address of this wallet shares this leaf: they differ only in the ECC leaf." },
   },
 }
 

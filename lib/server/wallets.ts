@@ -10,7 +10,7 @@ import { accountDescriptors } from "@/lib/descriptors"
 import { db } from "@/lib/server/db"
 import { isLocked, seal, unseal } from "@/lib/server/secret"
 import { DERIVATION_PATH, parseAccountKey, type Account, type WalletInfo, type WalletKind } from "@/lib/wallet"
-import { p521AccountSecret, shrincsSeed, SHRINCS_STRUCTURE, P2MR_SCHEMES, usesP521, type P2mrKeys, type P2mrScheme } from "@/lib/p2mr"
+import { LEAF_VERSION, p521AccountSecret, shrincsSeed, SHRINCS_STRUCTURE, P2MR_SCHEMES, usesP521, type P2mrKeys, type P2mrScheme } from "@/lib/p2mr"
 import { accountPublic } from "@/lib/p521"
 import { keygen } from "@/lib/shrincs"
 
@@ -43,7 +43,7 @@ function p2mrKeys(seed: Uint8Array, path: string, scheme: P2mrScheme): P2mrKeys 
 /** An account's row: SHRINCSNET's also carries its P2MR keys, as JSON. */
 function accountAt({ seed, master }: Root, path: string, family: Family, scheme: P2mrScheme) {
   const account = master.derive(path)
-  return { family, xpub: account.publicExtendedKey, path, fingerprint: master.fingerprint, ...(family === "shrincs" && { p2mr: JSON.stringify(p2mrKeys(seed, path, scheme)) }) }
+  return { family, xpub: account.publicExtendedKey, path, fingerprint: master.fingerprint, ...(family === "shrincs" && { p2mr: JSON.stringify({ ...p2mrKeys(seed, path, scheme), leaf: LEAF_VERSION }) }) }
 }
 /** Accounts for `families`, from one account path on `pathFamily` (the coin type follows each family). */
 const accountsFor = (root: Root, path: string, pathFamily: Family, families = AUTO_FAMILIES, scheme: P2mrScheme = "tapscript") =>
@@ -84,9 +84,10 @@ async function loadAccounts() {
   const byWallet = new Map<string, Accounts>()
   for (const { walletId, family, xpub, path, fingerprint, p2mr, shrincsUsed } of await db.walletAccount.findMany()) {
     if (!byWallet.has(walletId)) byWallet.set(walletId, {})
-    const keys = p2mr ? (JSON.parse(p2mr) as P2mrKeys) : undefined
-    // a scheme that no longer exists (delving): no account, so the wallet picks again (enableShrincs keeps its counter)
-    if (keys && !Object.hasOwn(P2MR_SCHEMES, keys.scheme)) continue
+    const keys = p2mr ? (JSON.parse(p2mr) as P2mrKeys & { leaf?: number }) : undefined
+    // made for SHRINCSNET's previous rules (or a scheme that's gone): coins sent to those leaves can be taken by anyone,
+    // so there's no account until the wallet picks again (enableShrincs)
+    if (keys && (keys.leaf !== LEAF_VERSION || !Object.hasOwn(P2MR_SCHEMES, keys.scheme))) continue
     byWallet.get(walletId)![family as Family] = { xpub, path, fingerprint, ...(keys && { p2mr: keys, shrincsUsed }) }
   }
   return byWallet
@@ -110,7 +111,7 @@ async function syncEnvWallet() {
   ])
 }
 
-/** A family's cached chain data: its addresses changed (a SHRINCSNET wallet of a removed scheme picking again). */
+/** A family's cached chain data: its addresses changed (a SHRINCSNET wallet of the previous rules picking again). */
 const wipeFamily = (walletId: string, family: Family) => {
   const chain = { in: CHAIN_IDS.filter((c) => CHAINS[c].family === family) }
   return db.$transaction([
@@ -137,7 +138,7 @@ async function addMissingAccounts(w: Row, accounts: Accounts, password: string, 
   if (!missing.length) return
   const { mnemonic, passphrase } = JSON.parse(await unseal(w.encSeed!, password)) as { mnemonic: string; passphrase: string }
   const data = accountsFor(rootOf(mnemonic, passphrase), ref.path, refFamily, missing, scheme).map((a) => ({ walletId: w.id, ...a }))
-  // upsert: a SHRINCSNET row of a removed scheme is replaced, and its SHRINCS counter (shrincsUsed) stays: it may be the same key
+  // upsert: a SHRINCSNET row of the previous rules is replaced; its SHRINCS counter (shrincsUsed) stays, though the key is new: skipping keys is safe
   await db.$transaction(data.map((a) => db.walletAccount.upsert({ where: { walletId_family: { walletId: w.id, family: a.family } }, create: a, update: a })))
 }
 
@@ -222,7 +223,7 @@ async function enableShrincs(w: WalletInfo, password: unknown, p2mr: unknown) {
   if (typeof p2mr !== "string" || !Object.hasOwn(P2MR_SCHEMES, p2mr)) throw new WalletError(`Unknown P2MR scheme: choose ${Object.keys(P2MR_SCHEMES).join(", ")}`)
   const scheme = p2mr as P2mrScheme
   if (w.accounts.shrincs) return w
-  await wipeFamily(w.id, "shrincs") // nothing, unless a removed scheme's addresses were cached
+  await wipeFamily(w.id, "shrincs") // nothing, unless the previous rules' addresses were cached
   if (w.kind === "env") {
     const env = envSeed()!
     const [account] = accountsFor(env, config.derivationPath, "main", ["shrincs"], scheme)
