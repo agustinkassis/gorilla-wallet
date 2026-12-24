@@ -16,7 +16,7 @@ import { copy, shorten } from "@/components/site-header"
 import { UnitLabel, useUnit } from "@/components/units"
 import { useWallet } from "@/components/wallet-provider"
 import { api } from "@/lib/api"
-import { SHRINCS_STATEFUL, p2mrSighash, readP2mrWitness, sighashTx, verifyP2mrWitness, type P2mrLeafKind, type P2mrWitness } from "@/lib/p2mr"
+import { SHRINCS_STATEFUL, p2mrSighash, readP2mrWitness, sighashTx, verifyP2mrWitness, witnessSize, type P2mrLeafKind, type P2mrWitness } from "@/lib/p2mr"
 import { SL_SIGNATURE_SIZE } from "@/lib/shrincs"
 import { addressFor, parseTxHex } from "@/lib/tx"
 import { cn } from "@/lib/utils"
@@ -33,7 +33,7 @@ const KIND: Record<P2mrLeafKind, KindCopy> = {
     title: "secp256k1 leaf",
     alg: "Schnorr · secp256k1 (BIP 340)",
     pq: false,
-    wallet: "HashCover",
+    wallet: "Lowest fee",
     leaf: "0xc0 · tapscript",
     note: "A plain tapscript leaf: cheap, but its key is now public, and a quantum computer that sees a key can forge its signatures.",
   },
@@ -41,9 +41,33 @@ const KIND: Record<P2mrLeafKind, KindCopy> = {
     title: "SHRINCS leaf",
     alg: "OP_CHECKSHRINCS (0xd2)",
     pq: true,
-    wallet: "HashCover",
+    wallet: "Lowest fee",
     leaf: "0xc0 · tapscript",
-    note: "HashCover's new opcode checks a SHRINCS signature inside an ordinary tapscript leaf, with context \"bitcoin/tapscript\" and key_version 0x03.",
+    note: "Hashstone's opcode checks a SHRINCS signature inside an ordinary tapscript leaf, with context \"bitcoin/tapscript\" and key_version 0x03.",
+  },
+  double: {
+    title: "secp256k1 + P-521 leaf",
+    alg: "Schnorr · secp256k1 and P-521",
+    pq: false,
+    wallet: "Double protection",
+    leaf: "0xc0 · tapscript",
+    note: "Two signatures, one per curve: forging takes breaking both. Not post-quantum, and both keys are now public.",
+  },
+  triple: {
+    title: "SHRINCS leaf",
+    alg: "secp256k1 + P-521 + SHRINCS",
+    pq: true,
+    wallet: "Always SHRINCS / Double protection",
+    leaf: "0xc0 · tapscript",
+    note: "Three independent signatures, over the same transaction: secp256k1, P-521 and SHRINCS. Forging this spend takes breaking all three.",
+  },
+  p521tap: {
+    title: "P-521 leaf",
+    alg: "Schnorr · P-521",
+    pq: false,
+    wallet: "Hashstone",
+    leaf: "0xc0 · tapscript",
+    note: "A 66-byte key in tapscript: Hashstone's P-521. Much harder to break than secp256k1, but not post-quantum.",
   },
   p521: {
     title: "P-521 leaf",
@@ -86,7 +110,15 @@ function sigParts(w: P2mrWitness): Part[] {
     ? [{ label: "hash type", size: 1, tone: "type", note: `0x${w.hashType.toString(16).padStart(2, "0")}${w.hashType === 1 ? ", SIGHASH_ALL" : ""}` }]
     : []
   const p521: Part[] = sigs.p521 ? [{ label: "P-521 signature", size: 132, tone: "ecc", note: w.kind === "hybrid" ? "e = P521(m)" : "R.x ‖ s, 66 B each" }] : []
-  if (w.kind === "secp256k1") return [{ label: "Schnorr signature", size: 64, tone: "ecc", note: "R.x ‖ s" }, ...hashType]
+  if (w.version === 0xc0 && w.kind !== "unknown") {
+    // one witness item per signature, each with a hash type of its own if it isn't the default
+    const type = (t = 0): Part[] => (t ? [{ label: "hash type", size: 1, tone: "type", note: `0x${t.toString(16).padStart(2, "0")}` }] : [])
+    return [
+      ...(sigs.shrincs ? [...shrincs(), ...type(w.hashTypes.shrincs)] : []),
+      ...(sigs.p521 ? [...p521, ...type(w.hashTypes.p521)] : []),
+      ...(sigs.schnorr ? [{ label: "secp256k1 signature", size: 64, tone: "ecc" as const, note: "R.x ‖ s" }, ...type(w.hashTypes.secp256k1)] : []),
+    ]
+  }
   if (w.kind === "unknown") return [{ label: "signature", size: w.sig.length, tone: "op" }]
   return [...p521, ...(sigs.shrincs ? shrincs() : []), ...hashType]
 }
@@ -162,7 +194,7 @@ function useTx(chain: Chain, txid: string) {
         if (!all) return { ...view, msgError: "an output it spends couldn't be read" }
         try {
           const msg = p2mrSighash(unsigned, i, all, w)
-          return { ...view, msg, valid: verifyP2mrWitness(w, msg) }
+          return { ...view, msg, valid: verifyP2mrWitness(w, unsigned, i, all) }
         } catch (e) {
           return { ...view, msgError: (e as Error).message }
         }
@@ -409,7 +441,7 @@ function Hero({ txid, s, chain, d }: { txid: string; s: Snapshot; chain: Chain; 
 }
 
 const itemBytes = (n: number) => (n < 0xfd ? 1 : 3) + n
-const witnessBytes = (w: P2mrWitness) => 1 + itemBytes(w.sig.length) + itemBytes(w.script.length) + itemBytes(w.control.length)
+const witnessBytes = (w: P2mrWitness) => witnessSize([...w.items, w.script, w.control].map((x) => x.length))
 
 // ---------------------------------------------------------------------------------------------------------------
 // Inputs and outputs: pick a P2MR input to see how it unlocked
@@ -565,6 +597,9 @@ function Steps({ input, rootOk }: { input: P2mrInput; rootOk?: boolean }) {
   const verifyLine = {
     secp256k1: "OP_CHECKSIG checks the BIP 340 Schnorr signature against the 32-byte key",
     hashcover: 'OP_CHECKSHRINCS pops the key and the signature: SHRINCS verify(m, sig, "bitcoin/tapscript", key)',
+    double: "OP_CHECKSIGVERIFY checks the secp256k1 signature, then OP_CHECKSIG the P-521 one",
+    triple: "OP_CHECKSIGVERIFY checks the secp256k1 signature, then the P-521 one, and OP_CHECKSHRINCS the SHRINCS one",
+    p521tap: "OP_CHECKSIG sees a 66-byte key and checks a P-521 Schnorr signature",
     p521: "OP_CHECKSIG checks a Schnorr signature on P-521 against the 66-byte key",
     shrincs: "OP_CHECKSIG sees key type 0x01: SHRINCS verify(m, sig, empty context, key)",
     hybrid: "OP_CHECKSIG sees key type 0x03: P-521 verify(m, e), then SHRINCS verify(m ‖ e, sig, empty context, key)",
@@ -574,11 +609,11 @@ function Steps({ input, rootOk }: { input: P2mrInput; rootOk?: boolean }) {
   /** body: always shown; data: the bytes behind it, folded */
   const steps: { title: string; body: React.ReactNode; data?: React.ReactNode; ok?: boolean }[] = [
     {
-      title: "The witness arrives: three items",
+      title: `The witness arrives: ${w.items.length + 2} items`,
       body: (
         <div className="flex flex-col gap-2">
           <span>
-            A signature, the leaf script it reveals, and a control block: {fmt(witnessBytes(w))} B in all. P2MR has no key path, so every spend looks like this.
+            {w.items.length > 1 ? `${w.items.length} signatures` : "A signature"}, the leaf script revealed, and a control block: {fmt(witnessBytes(w))} B in all. P2MR has no key path, so every spend ends with a script and its proof.
           </span>
           <SizeBar parts={parts} />
           <Legend parts={parts} compact />
@@ -587,7 +622,7 @@ function Steps({ input, rootOk }: { input: P2mrInput; rootOk?: boolean }) {
     },
     {
       title: "Read the control block",
-      body: `It names the leaf's version and carries ${siblings}: the rest of the tree, as hashes only.`,
+      body: w.path.length ? `It names the leaf's version and carries ${siblings}: the rest of the tree, as hashes only.` : "It only names the leaf's version: there's no other leaf to prove.",
       data: (
         <span>
           First byte <Code>0x{w.control[0].toString(16)}</Code> = leaf version <Code>0x{w.version.toString(16)}</Code> with the low bit set (P2MR has no parity to carry), then {siblings} of 32 bytes.
@@ -605,7 +640,7 @@ function Steps({ input, rootOk }: { input: P2mrInput; rootOk?: boolean }) {
     },
     {
       title: "Climb to the root",
-      body: `Hash it with ${w.path.length === 1 ? "the sibling" : "each sibling in turn"}, smaller hash first, up to the Merkle root.`,
+      body: !w.path.length ? "The leaf is the whole tree: its hash is the Merkle root." : `Hash it with ${w.path.length === 1 ? "the sibling" : "each sibling in turn"}, smaller hash first, up to the Merkle root.`,
       data: (
         <ol className="flex flex-col gap-1">
           {w.path.map((sib, k) => (
@@ -628,15 +663,15 @@ function Steps({ input, rootOk }: { input: P2mrInput; rootOk?: boolean }) {
     },
     {
       title: "Build the message that was signed",
-      body: "The TapSighash: the whole transaction, every amount and script it spends, and this leaf's hash. Change anything and the signature breaks.",
+      body: `The TapSighash: the whole transaction, every amount and script it spends, and this leaf's hash. Change anything and the signature breaks.${w.items.length > 1 ? " Each signature has its own message, with its key type's key_version." : ""}`,
       data: (
         <span>
-          BIP 341/342 script path, key_version <Code>0x{w.keyVersion.toString(16).padStart(2, "0")}</Code>, hash type <Code>0x{w.hashType.toString(16).padStart(2, "0")}</Code>
+          BIP 341/342 script path{w.items.length > 1 ? " (the last key's message)" : ""}, key_version <Code>0x{w.keyVersion.toString(16).padStart(2, "0")}</Code>, hash type <Code>0x{w.hashType.toString(16).padStart(2, "0")}</Code>
           {w.hashType === 0 ? " (SIGHASH_DEFAULT)" : w.hashType === 1 ? " (SIGHASH_ALL)" : ""}: m = <Code className="break-all">{input.msg ? hex(input.msg) : "—"}</Code>
         </span>
       ),
     },
-    { title: "Run the leaf script", ok: sigOk(input), body: `${verifyLine}.`, data: <StackRun script={w.script} version={w.version} sig={c.pq ? "SHRINCS signature" : "signature"} ok={sigOk(input)} /> },
+    { title: "Run the leaf script", ok: sigOk(input), body: `${verifyLine}.`, data: <StackRun script={w.script} version={w.version} ok={sigOk(input)} /> },
   ]
   return (
     <ol className="flex flex-col">
@@ -676,19 +711,19 @@ function ProofCard({ w, address, rootOk }: { w: P2mrWitness; address?: string; r
     preimage: leafPreimage(w.version, w.script),
     status: "revealed by this spend",
   }
-  const hidden: MerkleLeaf = { hash: w.path[0], title: "Hidden leaf", status: "still hidden" }
+  const hidden: MerkleLeaf | null = w.path.length ? { hash: w.path[0], title: "Hidden leaf", status: "still hidden" } : null
   // the diagram draws the sorted order: smaller hash on the left
-  const first = w.leafHash.findIndex((x, j) => x !== w.path[0][j])
-  const leftRevealed = first >= 0 && w.leafHash[first] < w.path[0][first]
+  const first = hidden ? w.leafHash.findIndex((x, j) => x !== hidden.hash[j]) : -1
+  const leftRevealed = !hidden || (first >= 0 && w.leafHash[first] < hidden.hash[first])
   return (
     <Card>
       <CardHeader>
         <CardTitle>Merkle proof</CardTitle>
-        <CardDescription>The chain only ever stored the root. This spend shows one leaf and its sibling&apos;s hash: enough to rebuild that root.</CardDescription>
+        <CardDescription>The chain only ever stored the root. This spend shows one leaf{hidden ? " and its sibling's hash: enough to rebuild that root" : ", and its hash is that root: the tree has no other leaf"}.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {w.path.length === 1 ? (
-          <MerkleDiagram root={w.root} address={address} leaves={leftRevealed ? [revealed, hidden] : [hidden, revealed]} selected={leftRevealed ? 0 : 1} />
+        {w.path.length <= 1 ? (
+          <MerkleDiagram root={w.root} address={address} leaves={!hidden ? [revealed] : leftRevealed ? [revealed, hidden] : [hidden, revealed]} selected={leftRevealed ? 0 : 1} />
         ) : (
           <p className="rounded-xl border bg-muted/30 p-3 text-xs text-muted-foreground">
             A tree {w.path.length} levels deep: the Unlock path tab climbs it one sibling at a time. The diagram draws two-leaf trees, which is what this wallet builds.
@@ -698,12 +733,12 @@ function ProofCard({ w, address, rootOk }: { w: P2mrWitness; address?: string; r
           title="Proof check, recomputed here:"
           checks={[
             { label: "TapLeaf(version, script)", ok: true },
-            { label: `TapBranch × ${w.path.length} = root`, ok: eq(w.branches[w.branches.length - 1], w.root) },
+            ...(hidden ? [{ label: `TapBranch × ${w.path.length} = root`, ok: eq(w.branches[w.branches.length - 1], w.root) }] : []),
             { label: "root = spent output", ok: rootOk },
           ]}
         />
         <div className="flex flex-col gap-2">
-          <Explain label="What stays secret?">Everything about the other leaf: which algorithm it uses, its key, even whether it&apos;s one leaf or a whole subtree. Only its hash appears, inside the control block.</Explain>
+          {hidden && <Explain label="What stays secret?">Everything about the other leaf: which algorithm it uses, its key, even whether it&apos;s one leaf or a whole subtree. Only its hash appears, inside the control block.</Explain>}
           <Explain label="How are these hashes made?">{LEAF_HASH_NOTE}</Explain>
         </div>
       </CardContent>
@@ -726,7 +761,7 @@ function ScriptCard({ input }: { input: P2mrInput }) {
         <ScriptView script={w.script} where="leaf" version={w.version} />
         <div className="flex flex-col gap-2">
           <div className="text-sm font-medium">The script, run on its stack</div>
-          <StackRun script={w.script} version={w.version} sig={c.pq ? "SHRINCS signature" : "signature"} ok={sigOk(input)} />
+          <StackRun script={w.script} version={w.version} ok={sigOk(input)} />
         </div>
         <Reveal title="Control block" hint={`${w.control.length} B · the Merkle proof`}>
           <Bytes bytes={w.control} parts={controlParts(w.control, w.version)} />
@@ -754,9 +789,9 @@ function SignatureCard({ w }: { w: P2mrWitness }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Signature</CardTitle>
+        <CardTitle>Signature{w.items.length > 1 ? "s" : ""}</CardTitle>
         <CardDescription>
-          {fmt(w.sig.length)} B{sh ? (stateless ? ": SHRINCS stateless, no state needed" : `: SHRINCS stateful, one-time key #${counter}`) : ""}
+          {fmt(w.sig.length)} B{w.items.length > 1 ? ` in ${w.items.length} signatures` : ""}{sh ? (stateless ? ": SHRINCS stateless, no state needed" : `: SHRINCS stateful, one-time key #${counter}`) : ""}
           {w.kind === "hybrid" ? ", after a 132-byte P-521 signature it also covers" : ""}.
         </CardDescription>
       </CardHeader>

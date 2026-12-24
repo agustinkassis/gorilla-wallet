@@ -37,7 +37,7 @@ const rootOf = (mnemonic: string, passphrase: string): Root => {
 }
 /** P2MR public keys of a SHRINCSNET account (SHRINCS keygen: about half a second). */
 function p2mrKeys(seed: Uint8Array, path: string, scheme: P2mrScheme): P2mrKeys {
-  const shrincs = bytesToHex(keygen(shrincsSeed(seed, path), SHRINCS_STRUCTURE).publicKey)
+  const shrincs = bytesToHex(keygen(shrincsSeed(seed, path, scheme), SHRINCS_STRUCTURE).publicKey)
   return usesP521(scheme) ? { scheme, shrincs, p521: bytesToHex(accountPublic(p521AccountSecret(seed, path))) } : { scheme, shrincs }
 }
 /** An account's row: SHRINCSNET's also carries its P2MR keys, as JSON. */
@@ -137,7 +137,7 @@ async function addMissingAccounts(w: Row, accounts: Accounts, password: string, 
   if (!missing.length) return
   const { mnemonic, passphrase } = JSON.parse(await unseal(w.encSeed!, password)) as { mnemonic: string; passphrase: string }
   const data = accountsFor(rootOf(mnemonic, passphrase), ref.path, refFamily, missing, scheme).map((a) => ({ walletId: w.id, ...a }))
-  // upsert: a SHRINCSNET row of a removed scheme is replaced, and its SHRINCS counter (shrincsUsed) stays: same key
+  // upsert: a SHRINCSNET row of a removed scheme is replaced, and its SHRINCS counter (shrincsUsed) stays: it may be the same key
   await db.$transaction(data.map((a) => db.walletAccount.upsert({ where: { walletId_family: { walletId: w.id, family: a.family } }, create: a, update: a })))
 }
 
@@ -219,7 +219,7 @@ export async function unlockAccounts(id: unknown, password: unknown, family?: un
 
 /** A wallet's SHRINCSNET account, with the P2MR leaves the user chose: fixed for good, its addresses depend on it. */
 async function enableShrincs(w: WalletInfo, password: unknown, p2mr: unknown) {
-  if (typeof p2mr !== "string" || !Object.hasOwn(P2MR_SCHEMES, p2mr)) throw new WalletError("Unknown P2MR scheme: choose tapscript (HashCover) or waystone")
+  if (typeof p2mr !== "string" || !Object.hasOwn(P2MR_SCHEMES, p2mr)) throw new WalletError(`Unknown P2MR scheme: choose ${Object.keys(P2MR_SCHEMES).join(", ")}`)
   const scheme = p2mr as P2mrScheme
   if (w.accounts.shrincs) return w
   await wipeFamily(w.id, "shrincs") // nothing, unless a removed scheme's addresses were cached
@@ -327,7 +327,7 @@ export async function signingAccount(id: unknown, family: Family, password?: unk
         xpub: account.xpub,
         chainCode: acct.chainCode!,
         /** SHRINCS secret key (regenerated: about half a second) */
-        shrincsSecret: () => keygen(shrincsSeed(root.seed, account.path), SHRINCS_STRUCTURE).secretKey,
+        shrincsSecret: () => keygen(shrincsSeed(root.seed, account.path, account.p2mr!.scheme), SHRINCS_STRUCTURE).secretKey,
         p521Secret: () => p521AccountSecret(root.seed, account.path),
       },
     }),

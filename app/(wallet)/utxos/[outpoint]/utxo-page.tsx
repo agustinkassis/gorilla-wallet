@@ -15,7 +15,7 @@ import { LeafDetail, ScriptView } from "@/components/p2mr-script"
 import { copy, shorten } from "@/components/site-header"
 import { UnitLabel, useUnit } from "@/components/units"
 import { useWallet } from "@/components/wallet-provider"
-import { P2MR_SCHEMES, SHRINCS_STATEFUL, SHRINCS_STRUCTURE, p2mrAt, p2mrWitnessSize, type P2mrKeys, type P2mrMode } from "@/lib/p2mr"
+import { P2MR_SCHEMES, SHRINCS_STATEFUL, SHRINCS_STRUCTURE, p2mrAt, p2mrModes, p2mrWitnessParts, p2mrWitnessSize, type P2mrKeys, type P2mrMode } from "@/lib/p2mr"
 import { SL_SIGNATURE_SIZE, signatureSize } from "@/lib/shrincs"
 import { cn } from "@/lib/utils"
 import { CHAINS, formatAmount, type Account, type AddressInfo, type Chain, type Fees, type Snapshot, type Utxo } from "@/lib/wallet"
@@ -109,7 +109,7 @@ function Hero({ utxo, info, s, chain, path, scheme, children }: { utxo: Utxo; in
               <SnowflakeIcon /> Frozen
             </Badge>
           )}
-          {scheme && <Badge className="bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">{SCHEME_COPY[scheme].name} · P2MR</Badge>}
+          {scheme && <Badge className="bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">{P2MR_SCHEMES[scheme].name} · P2MR</Badge>}
         </CardDescription>
         <CardTitle className="pt-1 font-mono text-sm leading-relaxed font-medium break-all sm:text-base">{op}</CardTitle>
         <CardAction className="flex gap-1">
@@ -177,26 +177,27 @@ function P2mrCoin({ utxo, info, s, chain, account, keys }: { utxo: Utxo; info: A
   // as the backend will pick it (lib/server/wallets reserveShrincs)
   const next = Math.max(reserved, onChainNext)
   const scheme = keys.scheme
-  const hybrid = scheme === "waystone"
   const [side, setSide] = useState<LeafSide>("pqc")
   const [tab, setTab] = useState("cost")
-  const pqc = hybrid ? "P-521 + SHRINCS" : "SHRINCS"
+  const { ecc, pqc } = P2MR_SCHEMES[scheme]
+  const modes = p2mrModes(scheme)
+  const sig = (m: P2mrMode) => fmt(p2mrWitnessParts(scheme, m, next).sig)
   const paths = [
     {
       key: "stateful" as P2mrMode,
-      title: `${pqc}, stateful`,
-      sub: next < SHRINCS_STATEFUL ? `key #${next}: ${fmt(signatureSize(SHRINCS_STRUCTURE, next) + (hybrid ? 132 : 0))} B signature` : "keys used up: signs statelessly",
+      title: "SHRINCS, stateful",
+      sub: next < SHRINCS_STATEFUL ? `${pqc}: ${sig("stateful")} B to sign, key #${next}` : "keys used up: signs statelessly",
       witness: p2mrWitnessSize(scheme, "stateful", next),
       pq: true,
     },
-    { key: "stateless" as P2mrMode, title: `${pqc}, stateless`, sub: `${fmt(SL_SIGNATURE_SIZE + (hybrid ? 132 : 0))} B signature, no state`, witness: p2mrWitnessSize(scheme, "stateless", 0), pq: true },
-    { key: "ecc" as P2mrMode, title: `${P2MR_SCHEMES[scheme].ecc} alone`, sub: "ECC leaf: smallest, not post-quantum", witness: p2mrWitnessSize(scheme, "ecc", 0), pq: false },
-  ]
+    { key: "stateless" as P2mrMode, title: "SHRINCS, stateless", sub: `${pqc}: ${sig("stateless")} B to sign, no state`, witness: p2mrWitnessSize(scheme, "stateless", 0), pq: true },
+    { key: "ecc" as P2mrMode, title: "Everyday", sub: `${ecc}: smallest, not post-quantum`, witness: p2mrWitnessSize(scheme, "ecc", 0), pq: false },
+  ].sort((a, b) => modes.indexOf(a.key) - modes.indexOf(b.key)).filter((p) => modes.includes(p.key))
   return (
     <>
       <Hero utxo={utxo} info={info} s={s} chain={chain} path={account.path} scheme={scheme}>
         <p className="text-sm text-muted-foreground">
-          Nothing about this coin&apos;s keys is public until it&apos;s spent. Spending picks one of its two leaves: the cost, the key it uses and what becomes public all follow from that choice.
+          Nothing about this coin&apos;s keys is public until it&apos;s spent. {tree.ecc ? "Spending picks one of its two leaves: the cost, the keys it uses and what becomes public all follow from that choice." : "Spending always takes secp256k1, P-521 and SHRINCS signatures together."}
         </p>
       </Hero>
       <Tabs value={tab} onValueChange={setTab} className="gap-6">
@@ -401,19 +402,19 @@ function RevealCard({ className, scheme, s, utxo, usage }: { className?: string;
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3">
           <div className="font-medium">Through the {c.pqc.title}</div>
           <p className="mt-1 text-xs text-muted-foreground">
-            Shows the wallet&apos;s SHRINCS key{scheme === "waystone" ? " and this address's P-521 key" : ""}.{" "}
+            Shows the wallet&apos;s SHRINCS key{{ tapscript: "", double: " and this address's secp256k1 and P-521 keys", always: " and this address's secp256k1 and P-521 keys", waystone: " and this address's P-521 key" }[scheme]}.{" "}
             {signed > 0 ? `It's public already: the wallet has signed ${signed} time${signed === 1 ? "" : "s"} with it.` : "Nothing has shown it yet."} A hash-based key gives a quantum
             computer nothing to work with.
           </p>
         </div>
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
+        {c.ecc && <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
           <div className="font-medium">Through the {c.ecc.title}</div>
           <p className="mt-1 text-xs text-muted-foreground">
-            Shows this address&apos;s {P2MR_SCHEMES[scheme].ecc} key. A quantum computer that sees it could forge signatures for that leaf
+            Shows this address&apos;s {P2MR_SCHEMES[scheme].ecc} key{scheme === "double" ? "s" : ""}. A quantum computer that sees {scheme === "double" ? "them" : "it"} could forge signatures for that leaf
             {others.length > 0 ? `, and this address still holds ${others.length} more coin${others.length === 1 ? "" : "s"}: spend them together, or through SHRINCS.` : "."}
             {c.ecc.tripwire && " SHRINCSNET's Tripwire would also disable this leaf."}
           </p>
-        </div>
+        </div>}
       </CardContent>
     </Card>
   )

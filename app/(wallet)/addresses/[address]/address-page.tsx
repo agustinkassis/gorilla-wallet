@@ -15,38 +15,28 @@ import { UnitLabel, useUnit } from "@/components/units"
 import { useWallet } from "@/components/wallet-provider"
 import { Tabs, TabsContent } from "@/components/ui/tabs"
 import { Comb, Explain, LEAF_FILL, LEAF_LABEL, Legend, MerkleCard, Mini, Reveal, SCHEME_COPY, SizeBar, TONES, TabBar, TechnicalSwitch, eq, fmt, shrincsParts, type LeafSide, type LeafState, type Part, type Tone } from "@/components/p2mr-ui"
-import { LeafDetail, StackRun } from "@/components/p2mr-script"
+import { LeafDetail, StackRun, plannedSigParts } from "@/components/p2mr-script"
 import { api } from "@/lib/api"
-import { P2MR_SCHEMES, SHRINCS_STATEFUL, SHRINCS_STRUCTURE, p2mrAt, p2mrWitnessParts, p2mrWitnessSize, shrincsCounterOf, type P2mrKeys, type P2mrMode, type P2mrScheme, type P2mrTree } from "@/lib/p2mr"
+import { P2MR_SCHEMES, SHRINCS_STATEFUL, SHRINCS_STRUCTURE, leafFor, p2mrAt, p2mrModes, p2mrWitnessParts, p2mrWitnessSize, readP2mrWitness, witnessSize, type P2mrKeys, type P2mrMode, type P2mrScheme, type P2mrTree } from "@/lib/p2mr"
 import { signatureParts } from "@/lib/shrincs"
 import { parseTxHex } from "@/lib/tx"
 import { cn } from "@/lib/utils"
 import { CHAINS, formatAmount, type AddressInfo, type Chain, type Snapshot } from "@/lib/wallet"
 
-/** SHRINCSNET runs HashCover (leaf 0xc0 with OP_CHECKSHRINCS) from this height; P2MR itself from height 1 */
-const HASHCOVER_HEIGHT = 1850
+/** SHRINCSNET enforces Hashstone's OP_CHECKSHRINCS and, later, its 66-byte P-521 keys (leaf 0xc0) from these heights */
+const CHECKSHRINCS_HEIGHT = 1850
+const P521_HEIGHT = 6990
 /** a P2WPKH input's witness today (72-byte signature worst case), for scale */
 const P2WPKH_WITNESS = 109
 
-
-
-// ---------------------------------------------------------------------------------------------------------------
-// What each wallet type puts in its two leaves
-
-
-/** A spend path's witness: signature (with its parts), the revealed leaf script, the control block */
+/** A spend path's witness: signatures (with their parts), the revealed leaf script, the control block */
 function witnessParts(scheme: P2mrScheme, mode: P2mrMode, counter: number): Part[] {
   const w = p2mrWitnessParts(scheme, mode, counter)
-  const stateless = mode === "stateless" || counter >= SHRINCS_STATEFUL
-  const sig: Part[] =
-    mode === "ecc"
-      ? [{ label: scheme === "tapscript" ? "Schnorr signature" : "P-521 signature", size: w.sig, tone: "ecc" }]
-      : [
-          ...(scheme === "waystone" ? [{ label: "P-521 signature", size: 132, tone: "ecc" as Tone, note: "e = P521(m)" }] : []),
-          { label: stateless ? "SHRINCS stateless" : `SHRINCS #${counter}`, size: w.shrincs, tone: stateless ? "sl" : "sf", note: scheme === "waystone" ? "SHRINCS(m ‖ e)" : undefined },
-          ...(scheme === "tapscript" ? [] : [{ label: "hash type", size: 1, tone: "type" as Tone, note: "mandatory in 0xc2; 0x01, SIGHASH_ALL" }]),
-        ]
-  return [...sig, { label: "leaf script", size: w.script, tone: "op", note: "the one leaf revealed" }, { label: "control block", size: w.control, tone: "hash", note: "leaf version + the other leaf's hash" }]
+  return [
+    ...plannedSigParts(scheme, mode, counter),
+    { label: "leaf script", size: w.script, tone: "op", note: "the one leaf revealed" },
+    { label: "control block", size: w.control, tone: "hash", note: w.control > 1 ? "leaf version + the other leaf's hash" : "leaf version" },
+  ]
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -102,7 +92,7 @@ function Hero({ info, s, chain, path, scheme, children }: { info: AddressInfo; s
           <Badge variant="outline">{info.change ? "Change" : "Receive"}</Badge>
           {path && <span className="font-mono text-xs">{`${path}/${info.change}/${info.index}`}</span>}
           {info.used ? <Badge variant="secondary">Used</Badge> : <Badge variant="outline" className="text-muted-foreground">Unused</Badge>}
-          {scheme && <Badge className="bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">{SCHEME_COPY[scheme].name} · P2MR</Badge>}
+          {scheme && <Badge className="bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">{P2MR_SCHEMES[scheme].name} · P2MR</Badge>}
         </CardDescription>
         <CardTitle className="pt-1 font-mono text-sm leading-relaxed font-medium break-all sm:text-base">{info.address}</CardTitle>
         <CardAction className="flex gap-1">
@@ -145,9 +135,9 @@ function P2mrAddress({ info, s, chain, keys, xpub, path, shrincsUsed }: { info: 
   const activity = useActivity(chain, s, tree, keys.shrincs)
   const onChainMax = activity ? Math.max(-1, ...activity.counters.keys()) : -1
   const next = Math.max(shrincsUsed, onChainMax + 1)
-  const [mode, setMode] = useState<P2mrMode>("stateful")
-  const [tab, setTab] = useState("tree")
   const scheme = keys.scheme
+  const [mode, setMode] = useState<P2mrMode>(p2mrModes(scheme)[0])
+  const [tab, setTab] = useState("tree")
   const side: LeafSide = mode === "ecc" ? "ecc" : "pqc"
   const onSide = (l: LeafSide) => setMode(l === "ecc" ? "ecc" : mode === "ecc" ? "stateful" : mode)
   return (
@@ -200,7 +190,6 @@ type Activity = {
   /** the chain couldn't be read: everything above is empty */
   error?: string
 }
-const itemBytes = (n: number) => (n < 0xfd ? 1 : 3) + n
 
 function useActivity(chain: Chain, s: Snapshot, tree: P2mrTree, shrincs: string): Activity | undefined {
   const ids = [...new Set(s.txs.map((t) => t.txid))].join(",")
@@ -221,13 +210,14 @@ function useActivity(chain: Chain, s: Snapshot, tree: P2mrTree, shrincs: string)
           if (out.script && eq(out.script, tree.script)) data.received.set(txid, (data.received.get(txid) ?? 0) + Number(out.amount ?? 0n))
         }
         for (let i = 0; i < tx.inputsLength; i++) {
-          const w = tx.getInput(i).finalScriptWitness
-          if (w?.length !== 3) continue
-          const side: LeafSide | null = eq(w[1], tree.ecc.script) && eq(w[2], tree.ecc.control) ? "ecc" : eq(w[1], tree.pqc.script) && eq(w[2], tree.pqc.control) ? "pqc" : null
-          const counter = bytesToHex(w[1]).includes(shrincs) ? shrincsCounterOf(w[0], w[1]) : undefined
+          const w = readP2mrWitness(tx.getInput(i).finalScriptWitness)
+          if (!w) continue
+          const reveals = (leaf?: { script: Uint8Array; control: Uint8Array }) => !!leaf && eq(w.script, leaf.script) && eq(w.control, leaf.control)
+          const side: LeafSide | null = reveals(tree.ecc) ? "ecc" : reveals(tree.pqc) ? "pqc" : null
+          const counter = w.keys.shrincs && bytesToHex(w.keys.shrincs) === shrincs ? w.counter : undefined
           if (counter === null) data.stateless.push({ txid, mine: side === "pqc" })
           else if (counter !== undefined) data.counters.set(counter, { txid, mine: side === "pqc" })
-          if (side) data.spends.push({ txid, side, counter: counter ?? null, sig: w[0].length, witness: 1 + w.reduce((n, item) => n + itemBytes(item.length), 0) })
+          if (side) data.spends.push({ txid, side, counter: counter ?? null, sig: w.sig.length, witness: witnessSize([...w.items, w.script, w.control].map((x) => x.length)) })
         }
       }
       if (!off) setState({ ids, data })
@@ -259,23 +249,26 @@ function StatusTiles({ scheme, s, info, activity }: { scheme: P2mrScheme; s: Sna
   const shrincsPublic = !!activity && (activity.counters.size > 0 || activity.stateless.length > 0)
   const funded = info.confirmed + info.unconfirmed > 0
   const ecc = P2MR_SCHEMES[scheme].ecc
+  const rules = scheme === "tapscript" ? CHECKSHRINCS_HEIGHT : P521_HEIGHT
   /** ok: true safe, false act on it, null a rule to know about */
   const rows: { ok: boolean | null; title: string; state: string; detail: React.ReactNode }[] = [
-    {
+    !c.ecc
+      ? { ok: true, title: "Public keys", state: "Safe even if leaked", detail: "Every spend needs a SHRINCS signature too, so knowing this address's secp256k1 and P-521 keys isn't enough, even with a quantum computer." }
+      : {
       ok: !eccSpend ? true : funded ? false : null,
-      title: `${ecc} key`,
+      title: ecc.includes("+") ? `${ecc} keys` : `${ecc} key`,
       state: !activity ? "Checking…" : !eccSpend ? "Hidden" : funded ? "Revealed: move these coins" : "Revealed",
       detail: eccSpend ? (
         <>
-          Revealed in <TxLink s={s} txid={eccSpend.txid} />.{funded ? " Coins here now could be stolen by a quantum computer through the ECC leaf: spend them with a post-quantum path." : " Don't receive here again."}
+          Revealed in <TxLink s={s} txid={eccSpend.txid} />.{funded ? " Coins here now could be stolen by a quantum computer through the everyday leaf: spend them with a post-quantum path." : " Don't receive here again."}
         </>
       ) : (
-        "Only its hash is on chain, inside the root. It becomes public the first time this address spends through its ECC leaf."
+        "Only its hash is on chain, inside the root. It becomes public the first time this address spends through its everyday leaf."
       ),
     },
     {
       ok: true,
-      title: scheme === "waystone" ? "Hybrid leaf" : c.pqc.title,
+      title: c.pqc.title,
       state: !activity ? "Checking…" : pqcSpend ? "Revealed, and safe" : shrincsPublic ? "Key public, and safe" : "Hidden",
       detail: pqcSpend ? (
         <>
@@ -287,8 +280,8 @@ function StatusTiles({ scheme, s, info, activity }: { scheme: P2mrScheme; s: Sna
         "No spend has used SHRINCS yet. Revealing it is safe either way: it's hash-based."
       ),
     },
-    scheme === "tapscript"
-      ? { ok: s.height >= HASHCOVER_HEIGHT, title: "HashCover rules", state: s.height >= HASHCOVER_HEIGHT ? "Active" : "Not active yet", detail: `OP_CHECKSHRINCS is enforced since block ${fmt(HASHCOVER_HEIGHT)}; the tip is ${fmt(s.height)}.` }
+    scheme !== "waystone"
+      ? { ok: s.height >= rules, title: "Hashstone rules", state: s.height >= rules ? "Active" : "Not active yet", detail: `SHRINCSNET enforces ${scheme === "tapscript" ? "OP_CHECKSHRINCS" : "OP_CHECKSHRINCS and P-521 keys in tapscript"} since block ${fmt(rules)}; the tip is ${fmt(s.height)}.` }
       : { ok: null, title: "No Tripwire in Waystone", state: "SHRINCSNET's still guards 0xc4", detail: "Waystone has none. On SHRINCSNET only this wallet's P-521-only path (its 0xc4 leaf) would stop working if the network's Tripwire is spent; the hybrid leaf (0xc2) never would." },
   ]
   return (
@@ -318,18 +311,18 @@ const TxLink = ({ txid }: { s?: Snapshot; txid: string }) => (
 // ---------------------------------------------------------------------------------------------------------------
 // Spend paths: what each one puts in the witness, and how it is signed and checked
 
-const MODES: P2mrMode[] = ["stateful", "stateless", "ecc"]
-
 function modeCopy(scheme: P2mrScheme, mode: P2mrMode, next: number) {
   const hybrid = scheme === "waystone"
   if (mode === "stateful")
     return { title: hybrid ? "Hybrid · stateful" : "SHRINCS · stateful", sub: next < SHRINCS_STATEFUL ? `next counter #${next} of ${SHRINCS_STATEFUL}` : "counters used up: signs statelessly", pq: true }
   if (mode === "stateless") return { title: hybrid ? "Hybrid · stateless" : "SHRINCS · stateless", sub: "no counter, as many times as needed", pq: true }
-  return { title: `${P2MR_SCHEMES[scheme].ecc} alone`, sub: { tapscript: "cheapest, not post-quantum", waystone: "cheap, not post-quantum, SHRINCSNET's 0xc4 leaf" }[scheme], pq: false }
+  return { title: `Everyday · ${P2MR_SCHEMES[scheme].ecc}`, sub: `cheapest, not post-quantum${hybrid ? ", SHRINCSNET's 0xc4 leaf" : ""}`, pq: false }
 }
 
 function PathsCard({ scheme, tree, mode, onMode, next }: { scheme: P2mrScheme; tree: P2mrTree; mode: P2mrMode; onMode: (m: P2mrMode) => void; next: number }) {
-  const sizes = MODES.map((m) => p2mrWitnessSize(scheme, m, next))
+  const modes = p2mrModes(scheme)
+  const leaf = leafFor(tree, mode)
+  const sizes = modes.map((m) => p2mrWitnessSize(scheme, m, next))
   const max = Math.max(...sizes)
   const parts = witnessParts(scheme, mode, next)
   const total = p2mrWitnessSize(scheme, mode, next)
@@ -337,11 +330,11 @@ function PathsCard({ scheme, tree, mode, onMode, next }: { scheme: P2mrScheme; t
     <Card>
       <CardHeader>
         <CardTitle>Spend paths</CardTitle>
-        <CardDescription>Three ways to sign for coins at this address: pick one. Bigger witnesses cost more fee.</CardDescription>
+        <CardDescription>The ways to sign for coins at this address: pick one. Bigger witnesses cost more fee.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-6">
-        <div role="radiogroup" aria-label="Spend path" className="grid gap-3 sm:grid-cols-3">
-          {MODES.map((m, i) => {
+        <div role="radiogroup" aria-label="Spend path" className={cn("grid gap-3", modes.length > 2 ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
+          {modes.map((m, i) => {
             const c = modeCopy(scheme, m, next)
             return (
               <button
@@ -390,11 +383,7 @@ function PathsCard({ scheme, tree, mode, onMode, next }: { scheme: P2mrScheme; t
         </div>
 
         <Reveal title="Run the leaf script" hint="what a node does with the witness">
-          <StackRun
-            script={(mode === "ecc" ? tree.ecc : tree.pqc).script}
-            version={(mode === "ecc" ? tree.ecc : tree.pqc).version}
-            sig={mode === "ecc" ? `${P2MR_SCHEMES[scheme].ecc} signature` : scheme === "waystone" ? "P-521 ‖ SHRINCS signature" : "SHRINCS signature"}
-          />
+          <StackRun script={leaf.script} version={leaf.version} />
         </Reveal>
       </CardContent>
     </Card>
@@ -402,34 +391,37 @@ function PathsCard({ scheme, tree, mode, onMode, next }: { scheme: P2mrScheme; t
 }
 
 function Circuit({ scheme, tree, mode, next }: { scheme: P2mrScheme; tree: P2mrTree; mode: P2mrMode; next: number }) {
-  const leaf = mode === "ecc" ? tree.ecc : tree.pqc
+  const leaf = leafFor(tree, mode)
+  const hybrid = scheme === "waystone"
   const w = p2mrWitnessParts(scheme, mode, next)
   const stateless = mode === "stateless" || next >= SHRINCS_STATEFUL
-  const ctx = scheme === "tapscript" ? 'context "bitcoin/tapscript"' : "empty context"
+  const ctx = !hybrid ? 'context "bitcoin/tapscript"' : "empty context"
   const steps: { title: string; detail: string; tone: Tone }[] = [
     {
       title: "Message",
-      detail: `BIP 341 sighash of the tx, bound to this leaf: key_version 0x${leaf.keyVersion.toString(16).padStart(2, "0")}, ${leaf.hashType ? "SIGHASH_ALL" : "SIGHASH_DEFAULT"}.`,
+      detail: `BIP 341 sighash of the tx, bound to this leaf: ${leaf.algs && leaf.algs.length > 1 ? "each key type signing its own version of it" : `key_version 0x${leaf.keyVersion.toString(16).padStart(2, "0")}`}, ${leaf.hashType ? "SIGHASH_ALL" : "SIGHASH_DEFAULT"}.`,
       tone: "type",
     },
+    ...(w.schnorr ? [{ title: "Schnorr secp256k1", detail: `This address's secp256k1 key signs: ${w.schnorr} B.`, tone: "ecc" as Tone }] : []),
+    ...(w.p521 && !(hybrid && mode !== "ecc") ? [{ title: "Schnorr P-521", detail: `This address's P-521 key signs: ${w.p521} B.`, tone: "ecc" as Tone }] : []),
     ...(mode === "ecc"
-      ? [{ title: scheme === "tapscript" ? "Schnorr secp256k1" : "Schnorr P-521", detail: `This address's ${P2MR_SCHEMES[scheme].ecc} key signs the message: ${w.sig} B.`, tone: "ecc" as Tone }]
+      ? []
       : [
-          ...(scheme === "waystone" ? [{ title: "P-521 first", detail: "This address's P-521 key signs the message: e, 132 B.", tone: "ecc" as Tone }] : []),
+          ...(hybrid ? [{ title: "P-521 first", detail: "This address's P-521 key signs the message: e, 132 B.", tone: "ecc" as Tone }] : []),
           {
             title: stateless ? "SHRINCS stateless" : `SHRINCS #${next}`,
-            detail: `${scheme === "waystone" ? "Signs m ‖ e" : "Signs the message"}, ${ctx}. ${stateless ? "A FORS key certified by a 5-layer hypertree: no state to keep." : `One-time key #${next} and its path of ${signatureParts(SHRINCS_STRUCTURE, next).depth} hash${signatureParts(SHRINCS_STRUCTURE, next).depth > 1 ? "es" : ""} to sf_root.`} ${fmt(w.shrincs)} B.`,
+            detail: `${hybrid ? "Signs m ‖ e" : "Signs the message"}, ${ctx}. ${stateless ? "A FORS key certified by a 5-layer hypertree: no state to keep." : `One-time key #${next} and its path of ${signatureParts(SHRINCS_STRUCTURE, next).depth} hash${signatureParts(SHRINCS_STRUCTURE, next).depth > 1 ? "es" : ""} to sf_root.`} ${fmt(w.shrincs)} B.`,
             tone: (stateless ? "sl" : "sf") as Tone,
           },
         ]),
-    { title: "Witness", detail: `[signature, leaf script, control block]: ${fmt(p2mrWitnessSize(scheme, mode, next))} B.`, tone: "op" },
+    { title: "Witness", detail: `[${w.items.length > 1 ? `${w.items.length} signatures` : "signature"}, leaf script, control block]: ${fmt(p2mrWitnessSize(scheme, mode, next))} B.`, tone: "op" },
     {
       title: "Node checks",
-      detail: `Hashes the leaf (version 0x${leaf.version.toString(16)}) with the sibling hash up to OP_2's root, then runs the script: ${
-        mode === "ecc"
-          ? `OP_CHECKSIG verifies ${P2MR_SCHEMES[scheme].ecc}${{ tapscript: "", waystone: " (SHRINCSNET's 0xc4 leaf, refused there once its Tripwire trips; Waystone has no Tripwire)" }[scheme]}.`
-          : scheme === "tapscript"
-            ? "OP_CHECKSHRINCS verifies SHRINCS."
+      detail: `Hashes the leaf (version 0x${leaf.version.toString(16)}) ${tree.ecc ? " with the sibling hash up to" : ": it must be"} OP_2's root, then runs the script: ${
+        !hybrid
+          ? `${[w.schnorr && "OP_CHECKSIG", w.p521 && "OP_CHECKSIG", w.shrincs && "OP_CHECKSHRINCS"].filter((x, i, all) => x && all.indexOf(x) === i).join(" and ")} verif${w.items.length > 1 && w.shrincs ? "y" : "ies"} ${mode === "ecc" ? P2MR_SCHEMES[scheme].ecc : P2MR_SCHEMES[scheme].pqc}.`
+          : mode === "ecc"
+            ? "OP_CHECKSIG verifies P-521 (SHRINCSNET's 0xc4 leaf, refused there once its Tripwire trips; Waystone has no Tripwire)."
             : "OP_CHECKSIG sees key type 0x03 and verifies both, P-521 and SHRINCS over m ‖ e."
       }`,
       tone: "hash",
@@ -592,7 +584,7 @@ function ActivityCard({ s, chain, activity }: { s: Snapshot; chain: Chain; activ
         ) : activity.error ? (
           <p className="px-4 py-6 text-center text-sm text-destructive sm:px-0">Couldn&apos;t read this wallet&apos;s transactions: {activity.error}</p>
         ) : rows.length === 0 ? (
-          <p className="px-4 py-6 text-center text-sm text-muted-foreground sm:px-0">Nothing yet. Both leaves are still hidden: the chain knows only this address&apos;s root.</p>
+          <p className="px-4 py-6 text-center text-sm text-muted-foreground sm:px-0">Nothing yet. Its keys are still hidden: the chain knows only this address&apos;s root.</p>
         ) : (
           <Table>
             <TableHeader>
@@ -621,7 +613,7 @@ function ActivityCard({ s, chain, activity }: { s: Snapshot; chain: Chain; activ
                         <span className="flex flex-wrap items-center gap-1.5">
                           Spent via
                           <Badge className={r.sp.side === "pqc" ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "bg-amber-500/15 text-amber-700 dark:text-amber-300"}>
-                            {r.sp.side === "pqc" ? (r.sp.counter === null ? "SHRINCS stateless" : `SHRINCS #${r.sp.counter}`) : "ECC leaf"}
+                            {r.sp.side === "pqc" ? (r.sp.counter === null ? "SHRINCS stateless" : `SHRINCS #${r.sp.counter}`) : "Everyday leaf"}
                           </Badge>
                         </span>
                       )}

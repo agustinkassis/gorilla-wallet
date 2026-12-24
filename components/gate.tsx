@@ -13,7 +13,7 @@ import { SnapshotPreview } from "@/components/snapshot-preview"
 import { useWallet } from "@/components/wallet-provider"
 import { api } from "@/lib/api"
 import { CHAINS, FAMILIES } from "@/lib/wallet"
-import { SchemePicker } from "@/components/p2mr-choice"
+import { DEFAULT_KIND, KindPicker } from "@/components/p2mr-choice"
 import type { P2mrScheme } from "@/lib/p2mr"
 import { cn } from "@/lib/utils"
 
@@ -88,7 +88,7 @@ function EnableNetwork() {
   const { wallet, chain, family } = useWallet()
   const [password, setPassword] = useState("")
   const [busy, setBusy] = useState(false)
-  const [p2mr, setP2mr] = useState<P2mrScheme>()
+  const [p2mr, setP2mr] = useState<P2mrScheme>(DEFAULT_KIND)
   if (!wallet) return null
   const net = CHAINS[chain].label
   const shrincs = family === "shrincs"
@@ -106,7 +106,7 @@ function EnableNetwork() {
   }
   return (
     <div className="flex flex-1 items-center justify-center py-12">
-      <Card className={cn("w-full text-center", shrincs && derives ? "max-w-2xl" : "max-w-md")}>
+      <Card className={cn("w-full text-center", shrincs && derives ? "max-w-lg" : "max-w-md")}>
         <CardHeader className="items-center">
           <div className="mx-auto mb-2 flex size-12 items-center justify-center rounded-2xl bg-gradient-to-br from-orange-400/20 to-violet-500/20">
             <NetworkIcon className={`size-6 ${CHAINS[chain].text}`} />
@@ -116,7 +116,7 @@ function EnableNetwork() {
           </CardTitle>
           <CardDescription>
             {shrincs && derives
-              ? "SHRINCSNET pays to P2MR addresses (m/84'/1'/0'): a Merkle tree of two leaves, a classical one and a post-quantum one. Choose what goes in them. It's fixed for this wallet, because its addresses depend on it."
+              ? "New SHRINCSNET wallets use Hashstone: P2MR addresses (m/84'/1'/0') that can ask for secp256k1, P-521 and SHRINCS signatures."
               : wallet.kind === "watch"
               ? `A watch-only wallet tracks one key. To watch ${net}, add its tpub / vpub as another watch-only wallet, or switch network.`
               : `${FAMILIES[family].label} uses its own account (m/84'/${family === "main" ? 0 : 1}'/0'), derived from this wallet's recovery words.`}
@@ -125,12 +125,12 @@ function EnableNetwork() {
         {derives && (
           <CardContent className="flex flex-col gap-3">
             {shrincs && (
-              <SchemePicker value={p2mr} onChange={setP2mr} />
+              <KindPicker value={p2mr} onChange={setP2mr} />
             )}
             {wallet.needsPassword && (
               <Input type="password" placeholder="Wallet password" value={password} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => e.key === "Enter" && enable()} />
             )}
-            <Button onClick={enable} disabled={busy || (wallet.needsPassword && !password) || (shrincs && !p2mr)} className="gap-2">
+            <Button onClick={enable} disabled={busy || (wallet.needsPassword && !password)} className="gap-2">
               {busy && <Loader2Icon className="animate-spin" />} Enable on {FAMILIES[family].label}
             </Button>
           </CardContent>

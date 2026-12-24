@@ -14,7 +14,7 @@ import { signPsbt } from "@/lib/server/signer"
 import { broadcastHex, validateBroadcast } from "@/lib/server/broadcast"
 import { deriveAddress, type WalletInfo, type Snapshot } from "@/lib/wallet"
 import { CHAINS, familyOf, syncedChains, type Chain } from "@/lib/chains"
-import { p2mrPlan } from "@/lib/p2mr"
+import { p2mrModes, p2mrPlan } from "@/lib/p2mr"
 import { INPUT_VSIZE, buildPsbt, feeAt, planTx, type Coin } from "@/lib/tx"
 
 export const HELP = `gorilla - Bitcoin (BTC), Blake2b (XBT) and local regtest, amounts in satoshis
@@ -241,15 +241,16 @@ export async function runCli(argv: readonly string[]) {
     }).filter((c) => (c.height > 0 || c.change === 1) && c.value > rate * INPUT_VSIZE)
     const usedChange = await db.addressState.findMany({ where: { walletId: wallet.id, chain: { in: synced(chains[0]) }, used: true }, select: { address: true } })
     const used = new Set(usedChange.map((a) => a.address))
+    const p2mrMode = account.p2mr ? p2mrModes(account.p2mr.scheme)[0] : "stateful"
     let changeIndex = 0
     while (used.has(deriveAddress(account, 1, changeIndex, family).address)) changeIndex++
-    const plan = planTx({ chain, recipients: [{ address: required(args, "to"), amount: positiveInteger(args.value("amount-sats"), "amount-sats") }], candidates, fee: feeAt(rate), changeAddress: deriveAddress(account, 1, changeIndex, family).address, p2mr: p2mrPlan(account, "stateful"), ...(chain !== "xbt" ? { data: new TextEncoder().encode(args.value("message") ?? "") } : {}) })
+    const plan = planTx({ chain, recipients: [{ address: required(args, "to"), amount: positiveInteger(args.value("amount-sats"), "amount-sats") }], candidates, fee: feeAt(rate), changeAddress: deriveAddress(account, 1, changeIndex, family).address, p2mr: p2mrPlan(account, p2mrMode), ...(chain !== "xbt" ? { data: new TextEncoder().encode(args.value("message") ?? "") } : {}) })
     const review = { walletId: wallet.id, chain, inputs: plan.inputs, outputs: plan.outputs.map((o) => ({ kind: o.kind, address: o.address ?? null, amount: o.amount, script: bytesToHex(o.script) })), fee: plan.fee, vsize: plan.vsize, feeRate: rate }
     process.stderr.write(`${JSON.stringify(review, null, 2)}\n`)
     if (!args.flags.has("yes")) await confirm()
     const password = passwords.get(wallet.id) ?? (wallet.needsPassword || args.value("password-file") ? await secret(args.value("password-file"), "Wallet password") : "")
     const psbt = buildPsbt(plan, { chain, xpub: account.xpub, fingerprint: account.fingerprint, accountPath: account.path, tipHeight: snapshot.height, p2mr: account.p2mr }).toPSBT()
-    const signed = await signPsbt(wallet.id, chain, psbt, password, client)
+    const signed = await signPsbt(wallet.id, chain, psbt, password, client, p2mrMode)
     validateBroadcast(chain, signed.hex)
     const txid = await broadcastHex(client, signed.hex)
     return { chain, txid, fee: signed.fee, vsize: signed.vsize, review }

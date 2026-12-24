@@ -11,17 +11,18 @@ import { Tabs, TabsContent } from "@/components/ui/tabs"
 import { Bytes, Code, Comb, Explain, LEAF_FILL, Legend, Mini, Reveal, SHRINCS_KEY, SizeBar, TabBar, TechnicalSwitch, fmt, useShrincsUsage, type LeafState, type Part } from "@/components/p2mr-ui"
 import { Checklist, StackRun, TxAnatomy, plannedSigParts, type AnatomyInput, type AnatomyOutput, type CheckItem } from "@/components/p2mr-script"
 import { shorten } from "@/components/site-header"
-import { P2MR_SCHEMES, SHRINCS_STATEFUL, p2mrAt, p2mrWitnessSize, type P2mrMode } from "@/lib/p2mr"
+import { P2MR_SCHEMES, SHRINCS_STATEFUL, leafFor, p2mrAt, p2mrModes, p2mrWitnessParts, p2mrWitnessSize, shrincsSeedLabel, type P2mrMode, type P2mrScheme } from "@/lib/p2mr"
 import { SL_SIGNATURE_SIZE } from "@/lib/shrincs"
 import { RBF_SEQUENCE, dustLimit, isDataScript, type TxPlan } from "@/lib/tx"
 import { cn } from "@/lib/utils"
 import { CHAINS, deriveAddress, type Account, type Chain, type Snapshot } from "@/lib/wallet"
 
 const varint = (n: number) => (n < 0xfd ? 1 : 3)
-const MODES: P2mrMode[] = ["stateful", "stateless", "ecc"]
-const MODE_LABEL: Record<P2mrMode, string> = { stateful: "SHRINCS stateful", stateless: "SHRINCS stateless", ecc: "ECC leaf" }
+const MODE_LABEL: Record<P2mrMode, string> = { stateful: "SHRINCS stateful", stateless: "SHRINCS stateless", ecc: "Everyday leaf" }
 const keyLabel = (c: number | null, mode: P2mrMode, hybrid: boolean) =>
-  mode === "ecc" ? "ECC leaf" : `${hybrid ? "Hybrid" : "SHRINCS"} ${c === null || c >= SHRINCS_STATEFUL ? "stateless" : `key #${c}`}`
+  mode === "ecc" ? "Everyday leaf" : `${hybrid ? "Hybrid" : "SHRINCS"} ${c === null || c >= SHRINCS_STATEFUL ? "stateless" : `key #${c}`}`
+
+const eccKeys = (scheme: P2mrScheme) => `${P2MR_SCHEMES[scheme].ecc} key${scheme === "double" ? "s" : ""}`
 
 export function ShrincsSigning({ chain, snap, account, plan, mode, rate }: { chain: Chain; snap: Snapshot; account: Account; plan: TxPlan | null; mode: P2mrMode; rate: number }) {
   const keys = account.p2mr!
@@ -50,7 +51,7 @@ export function ShrincsSigning({ chain, snap, account, plan, mode, rate }: { cha
   const witness = witnessFor(mode)
   const witnessSum = witness.reduce((a, b) => a + b, 0)
   const leftAfter = Math.max(0, SHRINCS_STATEFUL - start - (mode === "stateful" ? n : 0))
-  const path = mode === "ecc" ? `${P2MR_SCHEMES[scheme].ecc} leaf` : hybrid ? "P-521 + SHRINCS hybrid leaf" : "SHRINCS leaf"
+  const path = `${mode === "ecc" ? P2MR_SCHEMES[scheme].ecc : P2MR_SCHEMES[scheme].pqc} leaf`
 
   return (
     <Card>
@@ -69,7 +70,7 @@ export function ShrincsSigning({ chain, snap, account, plan, mode, rate }: { cha
           <Mini
             label="One-time keys used"
             value={mode !== "stateful" ? "none" : n === 0 ? "—" : stateful(start) ? `#${start}${n > 1 ? `–#${Math.min(start + n - 1, SHRINCS_STATEFUL - 1)}` : ""}` : "stateless"}
-            sub={mode === "stateful" ? "one per input" : mode === "stateless" ? "stateless needs none" : "the ECC leaf signs"}
+            sub={mode === "stateful" ? "one per input" : mode === "stateless" ? "stateless needs none" : "the everyday leaf signs"}
           />
           <Mini label="Stateful keys left" value={`${leftAfter} / ${SHRINCS_STATEFUL}`} sub="after this transaction" tone={leftAfter < 10 ? "warn" : undefined} />
           <Mini label="Fee" value={plan ? `${fmt(plan.fee)} sat` : "—"} sub={plan ? `${(plan.fee / exact.vsize).toFixed(2)} sat/vB · ${fmt(exact.vsize)} vB` : "complete the form"} />
@@ -92,7 +93,7 @@ export function ShrincsSigning({ chain, snap, account, plan, mode, rate }: { cha
           </TabsContent>
           <TabsContent value="fee">
             {plan ? (
-              <Fee plan={plan} mode={mode} rate={rate} base={base} witness={witness} exact={exact} sizeFor={sizeFor} reserved={reserved} label={(i) => keyLabel(counterOf(i), mode, hybrid)} tone={(i) => (mode === "ecc" ? "ecc" : stateful(counterOf(i)) ? "sf" : "sl")} />
+              <Fee plan={plan} scheme={scheme} mode={mode} rate={rate} base={base} witness={witness} exact={exact} sizeFor={sizeFor} reserved={reserved} label={(i) => keyLabel(counterOf(i), mode, hybrid)} tone={(i) => (mode === "ecc" ? "ecc" : stateful(counterOf(i)) ? "sf" : "sl")} />
             ) : (
               <Empty />
             )}
@@ -141,8 +142,8 @@ function Preview({ chain, snap, account, plan, mode, inputs, witness, start, exa
       detail: change ? (changeAt ? `${fmt(change.amount)} sat to your change address #${changeAt.index}.` : "The change address isn't one this wallet knows.") : "The coins cover the amount and the fee exactly.",
     },
     mode === "ecc"
-      ? { ok: "warn", title: "Not post-quantum", detail: `The ECC leaf makes ${n === 1 ? "this address's" : "these addresses'"} ${P2MR_SCHEMES[scheme].ecc} key public. Don't receive there again.` }
-      : { ok: true, title: "Post-quantum on every input", detail: hybrid ? "P-521 and SHRINCS both sign: forging takes breaking both." : "Only hash-based SHRINCS signatures unlock these coins." },
+      ? { ok: "warn", title: "Not post-quantum", detail: `The everyday leaf makes ${n === 1 ? "this address's" : "these addresses'"} ${eccKeys(scheme)} public. Don't receive there again.` }
+      : { ok: true, title: "Post-quantum on every input", detail: hybrid ? "P-521 and SHRINCS both sign: forging takes breaking both." : scheme !== "tapscript" ? "secp256k1, P-521 and SHRINCS all sign: forging takes breaking all three." : "Only hash-based SHRINCS signatures unlock these coins." },
     ...(mode === "stateful"
       ? [
           overflow
@@ -155,7 +156,7 @@ function Preview({ chain, snap, account, plan, mode, inputs, witness, start, exa
   ]
   const anatomyInputs: AnatomyInput[] = inputs.map(({ coin, tree }, i) => {
     const c = mode === "stateful" ? start + i : null
-    const leaf = mode === "ecc" ? tree.ecc : tree.pqc
+    const leaf = leafFor(tree, mode)
     return {
       txid: coin.txid,
       vout: coin.vout,
@@ -204,14 +205,14 @@ function Preview({ chain, snap, account, plan, mode, inputs, witness, start, exa
 function Signing({ mode, account, n, start, first }: { mode: P2mrMode; account: Account; n: number; start: number; first?: PlannedInput["tree"] }) {
   const scheme = account.p2mr!.scheme
   const hybrid = scheme === "waystone"
-  const ecc = P2MR_SCHEMES[scheme].ecc
-  const leaf = first && (mode === "ecc" ? first.ecc : first.pqc)
+  const leaf = first && leafFor(first, mode)
+  const sigs = p2mrWitnessParts(scheme, mode, 0).items.length
   const steps: { title: string; body: React.ReactNode; more?: React.ReactNode; where: "browser" | "backend" | "network" }[] = [
     {
       where: "browser",
       title: "Build the unsigned transaction",
       body: "A PSBT with the inputs, the outputs and each coin's BIP 32 path. It holds no keys.",
-      more: "The path tells the signer which address each coin belongs to, so it can rebuild that address's two leaves and check them against the coin.",
+      more: "The path tells the signer which address each coin belongs to, so it can rebuild that address's leaves and check them against the coin.",
     },
     {
       where: "backend",
@@ -236,20 +237,20 @@ function Signing({ mode, account, n, start, first }: { mode: P2mrMode; account: 
     {
       where: "backend",
       title: "Hash what is being signed",
-      body: "One message per input: the BIP 341/342 TapSighash.",
+      body: sigs > 1 ? "The BIP 341/342 TapSighash: one message per signature, as each key type signs its own version." : "One message per input: the BIP 341/342 TapSighash.",
       more: (
         <>
-          It covers the whole transaction, every spent amount and locking script, and the hash of the leaf being revealed, with key_version <Code>0x{(leaf?.keyVersion ?? 0).toString(16).padStart(2, "0")}</Code> and{" "}
+          It covers the whole transaction, every spent amount and locking script, and the hash of the leaf being revealed, with {sigs > 1 ? "the key type's own" : ""} key_version {sigs === 1 && <Code>0x{(leaf?.keyVersion ?? 0).toString(16).padStart(2, "0")}</Code>} and{" "}
           {leaf?.hashType ? "SIGHASH_ALL" : "SIGHASH_DEFAULT"}. Change one output and every signature breaks.
         </>
       ),
     },
     {
       where: "backend",
-      title: mode === "ecc" ? `Sign with the ${ecc} key` : hybrid ? "Sign twice: P-521, then SHRINCS" : `Sign with SHRINCS${mode === "stateless" ? ", statelessly" : ""}`,
+      title: mode === "ecc" ? `Sign with the ${eccKeys(scheme)}` : scheme !== "tapscript" && !hybrid ? "Sign three times: secp256k1, P-521 and SHRINCS" : hybrid ? "Sign twice: P-521, then SHRINCS" : `Sign with SHRINCS${mode === "stateless" ? ", statelessly" : ""}`,
       body:
         mode === "ecc"
-          ? `This address's own ${ecc} key signs the message. Small, but the key becomes public and isn't post-quantum.`
+          ? `This address's own ${eccKeys(scheme)} sign${sigs > 1 ? "" : "s"} the message. Small, but ${sigs > 1 ? "the keys become public and aren't" : "the key becomes public and isn't"} post-quantum.`
           : hybrid
             ? "The address's P-521 key signs the message (e, 132 B). SHRINCS then signs the message together with e."
             : mode === "stateless"
@@ -263,7 +264,7 @@ function Signing({ mode, account, n, start, first }: { mode: P2mrMode; account: 
             : "The secret is rebuilt from the BIP 39 seed with HMAC-SHA512 for this one signature. It never reaches the browser.",
     },
     { where: "backend", title: "Verify its own work", body: "Every signature is checked against the public key before it leaves the backend. A wrong one is never handed out." },
-    { where: "network", title: "Witness written, ready to broadcast", body: "Each input gets three items: signature, leaf script, control block. You see the signed transaction and decide whether to send it." },
+    { where: "network", title: "Witness written, ready to broadcast", body: `Each input gets its signature${sigs > 1 ? "s" : ""}, the leaf script and the control block. You see the signed transaction and decide whether to send it.` },
   ]
   const WHERE = { browser: "this browser", backend: "the backend", network: "you, then the network" }
   return (
@@ -286,7 +287,7 @@ function Signing({ mode, account, n, start, first }: { mode: P2mrMode; account: 
       </ol>
       {leaf && (
         <Reveal title="How a node will check it" hint="the leaf script, run on its stack">
-          <StackRun script={leaf.script} version={leaf.version} sig={mode === "ecc" ? `${ecc} signature` : hybrid ? "P-521 ‖ SHRINCS signature" : "SHRINCS signature"} />
+          <StackRun script={leaf.script} version={leaf.version} />
         </Reveal>
       )}
       <p className="text-xs text-muted-foreground">
@@ -303,7 +304,7 @@ function Signing({ mode, account, n, start, first }: { mode: P2mrMode; account: 
 // ---------------------------------------------------------------------------------------------------------------
 // Fee: from bytes to weight to vbytes to sats
 
-function Fee({ plan, mode, rate, base, witness, exact, sizeFor, reserved, label, tone }: { plan: TxPlan; mode: P2mrMode; rate: number; base: number; witness: number[]; exact: { weight: number; vsize: number }; sizeFor: (m: P2mrMode) => { weight: number; vsize: number }; reserved: number; label: (i: number) => string; tone: (i: number) => Part["tone"] }) {
+function Fee({ plan, scheme, mode, rate, base, witness, exact, sizeFor, reserved, label, tone }: { plan: TxPlan; scheme: P2mrScheme; mode: P2mrMode; rate: number; base: number; witness: number[]; exact: { weight: number; vsize: number }; sizeFor: (m: P2mrMode) => { weight: number; vsize: number }; reserved: number; label: (i: number) => string; tone: (i: number) => Part["tone"] }) {
   const n = witness.length
   const witnessSum = witness.reduce((a, b) => a + b, 0)
   const parts: Part[] = [
@@ -343,7 +344,7 @@ function Fee({ plan, mode, rate, base, witness, exact, sizeFor, reserved, label,
       </Reveal>
       <section className="flex flex-col gap-2">
         <h3 className="text-sm font-medium">The same coins through each path</h3>
-        {MODES.map((m) => {
+        {p2mrModes(scheme).map((m) => {
           const sz = sizeFor(m)
           return (
             <div key={m} className={cn("grid grid-cols-[8.5rem_1fr_auto] items-center gap-3 rounded-lg px-2 py-1.5 text-xs", m === mode && "bg-muted/50")}>
@@ -371,7 +372,6 @@ function Fee({ plan, mode, rate, base, witness, exact, sizeFor, reserved, label,
 
 function Budget({ account, usage, mode, n, start, reserved, onChainNext }: { account: Account; usage: ReturnType<typeof useShrincsUsage>; mode: P2mrMode; n: number; start: number; reserved: number; onChainNext: number }) {
   const keys = account.p2mr!
-  const hybrid = keys.scheme === "waystone"
   const state = (c: number): LeafState => (usage?.counters.has(c) ? "chain" : mode === "stateful" && c >= start && c < start + n ? "this" : c < start ? "reserved" : "free")
   const counts = Array.from({ length: SHRINCS_STATEFUL }, (_, c) => state(c)).reduce<Record<string, number>>((m, st) => ({ ...m, [st]: (m[st] ?? 0) + 1 }), {})
   const [picked, setPicked] = useState<number | null>(null)
@@ -418,7 +418,7 @@ function Budget({ account, usage, mode, n, start, reserved, onChainNext }: { acc
       <Reveal title="The SHRINCS public key" hint={`${shorten(keys.shrincs, 8)} · 48 B`}>
         <Bytes bytes={hexToBytes(keys.shrincs)} parts={SHRINCS_KEY} />
         <p className="text-xs text-muted-foreground">
-          The same 48 bytes sit in the post-quantum leaf of every address. The secret is HMAC-SHA512 of the BIP 39 seed with <Code>Gorilla/SHRINCS seed {account.path}</Code>: made on the backend when signing, never stored
+          The same 48 bytes sit in the SHRINCS leaf of every address. The secret is HMAC-SHA512 of the BIP 39 seed with <Code>Gorilla/{shrincsSeedLabel(keys.scheme)} {account.path}</Code>: made on the backend when signing, never stored
           apart from the seed.
         </p>
       </Reveal>
@@ -426,7 +426,7 @@ function Budget({ account, usage, mode, n, start, reserved, onChainNext }: { acc
         <Reveal title="The P-521 account key" hint={`${shorten(keys.p521, 8)} · 66 B`}>
           <code className="block rounded-lg bg-background/60 p-2 font-mono text-[11px] leading-relaxed break-all text-amber-600 dark:text-amber-400">{keys.p521}</code>
           <p className="text-xs text-muted-foreground">
-            Each address derives its own child key from this one: it goes in the address&apos;s ECC leaf{hybrid ? " and, next to the SHRINCS key, in its hybrid leaf" : ""}.
+            Each address derives its own child key from this one: it goes in {keys.scheme === "always" ? "the address's leaf, next to the SHRINCS key" : "both of the address's leaves"}.
           </p>
         </Reveal>
       )}
