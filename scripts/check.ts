@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import { HDKey } from "@scure/bip32"
 import { mnemonicToSeedSync } from "@scure/bip39"
+import { wordlist } from "@scure/bip39/wordlists/english.js"
 import { RawTx, SigHash, Transaction, p2pkh, p2wpkh } from "@scure/btc-signer"
 import { secp256k1 } from "@noble/curves/secp256k1.js"
 import { sha256 } from "@noble/hashes/sha2.js"
@@ -10,6 +11,7 @@ import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js"
 import { finalizeEvent, generateSecretKey, getPublicKey, nip98 } from "nostr-tools"
 import { CHAINS, familyPath, minDataScript, replayPairs, syncedChains } from "../lib/chains"
 import { addressScript, amountInput, deriveAddress, deriveAddresses, displayXpub, formatAmount, nextUnused, normalizeXpub, parseAccountKey, parseAmount, parseCoins, scriptHash, txEvents, type Snapshot, type Tx } from "../lib/wallet"
+import { exampleSeed, pathLevels, traceAddress, xpubBytes } from "../lib/derivation"
 import { db } from "../lib/server/db"
 import { WrongPasswordError, isLocked, seal, unseal } from "../lib/server/secret"
 import { createSeedWallet, deleteWallet, importWatchWallet, listWallets, reserveShrincs, setFingerprint, signingAccount, unlockAccounts } from "../lib/server/wallets"
@@ -83,6 +85,23 @@ const throws = async (fn: () => unknown, re: RegExp) => {
   assert.deepEqual(normalizeXpub(displayXpub(testXpub, "test")), { xpub: testXpub, family: "test" })
   assert.equal(familyPath("m/84'/0'/0'", "test"), "m/84'/1'/0'")
   assert.equal(familyPath("m/84'/1'/3'", "main"), "m/84'/0'/3'")
+
+  // --- "How your addresses are made": every step adds up to the address the wallet derives ----------------
+  const example = exampleSeed(wordlist)
+  assert.equal(example.words.map((w) => w.word).join(" "), "legal winner thank year wave sausage worth useful legal winner thank yellow")
+  assert.equal(example.words.map((w) => w.bits).join("").slice(0, -example.checksumBits), "01111111".repeat(16))
+  // the seed of BIP 39's vector uses the passphrase "TREZOR"; the page's has none
+  assert.deepEqual(example.seed, mnemonicToSeedSync("legal winner thank year wave sausage worth useful legal winner thank yellow"))
+  for (const [family, key] of [["main", xpub], ["test", testXpub], ["regtest", testXpub]] as const)
+    for (const change of [0, 1] as const) {
+      const t = traceAddress({ xpub: key }, family, change, 3)
+      assert.equal(t.address, deriveAddress({ xpub: key }, change, 3, family).address)
+      assert.equal(Object.values(t.parts).join(""), t.address)
+      assert.deepEqual(t.script, addressScript(t.address, family))
+      assert.deepEqual(xpubBytes(key, family).slice(45), HDKey.fromExtendedKey(key).publicKey)
+    }
+  assert.deepEqual(pathLevels("m/84'/1'/0'").map((l) => l.name), ["Purpose", "Coin", "Account"])
+  assert.deepEqual(pathLevels("m/0'/5").map((l) => l.name), ["Level 1", "Level 2"])
 
   // --- Seed encryption: right password opens it, wrong one fails authentication ----------------
   const sealed = await seal("abandon … about", "correct horse")
@@ -541,6 +560,9 @@ const throws = async (fn: () => unknown, re: RegExp) => {
     const keys: P2mrKeys = { scheme, shrincs: bytesToHex(shrincsKey.publicKey), ...(scheme !== "tapscript" && { p521: bytesToHex(accountPublic(p521AccountSecret(p2mrSeed, "m/84'/1'/0'"))) }) }
     const xpubT = p2mrAccount.publicExtendedKey
     const own = deriveAddress({ xpub: xpubT, p2mr: keys }, 0, 2, "shrincs").address
+    const trace = traceAddress({ xpub: xpubT, p2mr: keys }, "shrincs", 0, 2)
+    assert.equal(trace.address, own)
+    assert.deepEqual(trace.script, addressScript(own, "shrincs"))
     assert.match(own, /^tb1z/)
     assert.equal(bytesToHex(addressScript(own, "shrincs")), bytesToHex(p2mrAt(keys, xpubT, 0, 2).script))
     const fund = new Transaction({ allowUnknownInputs: true, allowUnknownOutputs: true })
