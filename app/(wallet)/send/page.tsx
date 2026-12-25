@@ -435,7 +435,7 @@ function SendForm({ chain, snap, mode, preselect }: { chain: Chain; snap: Snapsh
                       onChange={(address) => setRecipients(recipients.map((x, j) => (j === i ? { ...x, address } : x)))}
                     />
                   )}
-                  <div className="relative">
+                  <div className="relative self-start">
                     <Input
                       disabled={!editable || (sendMax && i === 0)}
                       inputMode={unit === "sats" ? "numeric" : "decimal"}

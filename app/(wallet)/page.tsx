@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useMemo, useState } from "react"
-import { ArrowDownLeftIcon, ArrowUpRightIcon, CopyIcon } from "lucide-react"
+import { ArrowDownLeftIcon, ArrowUpRightIcon, CopyIcon, SproutIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
@@ -139,7 +139,14 @@ export default function Dashboard() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Addresses</CardTitle>
+          <CardTitle className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            Addresses
+            <Button asChild variant="outline" size="xs">
+              <Link href="/addresses/how">
+                <SproutIcon /> How are they made?
+              </Link>
+            </Button>
+          </CardTitle>
           <CardDescription>
             {branch === 0 ? "First 10 receive addresses, to hand out for payments" : "First 10 change addresses, where your own transactions send their change"}, derived in your browser
             from the account xpub.
