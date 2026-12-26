@@ -11,7 +11,7 @@ import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js"
 import { finalizeEvent, generateSecretKey, getPublicKey, nip98 } from "nostr-tools"
 import { CHAINS, familyPath, minDataScript, replayPairs, syncedChains } from "../lib/chains"
 import { addressScript, amountInput, deriveAddress, deriveAddresses, displayXpub, formatAmount, nextUnused, normalizeXpub, parseAccountKey, parseAmount, parseCoins, scriptHash, txEvents, type Snapshot, type Tx } from "../lib/wallet"
-import { exampleSeed, pathLevels, traceAddress, xpubBytes } from "../lib/derivation"
+import { SEED_ROUNDS, exampleSeed, pathLevels, seedRounds, traceAddress, xpubBytes } from "../lib/derivation"
 import { db } from "../lib/server/db"
 import { WrongPasswordError, isLocked, seal, unseal } from "../lib/server/secret"
 import { createSeedWallet, deleteWallet, importWatchWallet, listWallets, reserveShrincs, setFingerprint, signingAccount, unlockAccounts } from "../lib/server/wallets"
@@ -92,6 +92,9 @@ const throws = async (fn: () => unknown, re: RegExp) => {
   assert.equal(example.words.map((w) => w.bits).join("").slice(0, -example.checksumBits), "01111111".repeat(16))
   // the seed of BIP 39's vector uses the passphrase "TREZOR"; the page's has none
   assert.deepEqual(example.seed, mnemonicToSeedSync("legal winner thank year wave sausage worth useful legal winner thank yellow"))
+  const { rounds } = seedRounds(example.words.map((w) => w.word).join(" "))
+  assert.equal(rounds.length, SEED_ROUNDS)
+  assert.deepEqual(rounds.at(-1)!.mix, example.seed)
   for (const [family, key] of [["main", xpub], ["test", testXpub], ["regtest", testXpub]] as const)
     for (const change of [0, 1] as const) {
       const t = traceAddress({ xpub: key }, family, change, 3)

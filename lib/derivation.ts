@@ -4,8 +4,9 @@ import { HDKey } from "@scure/bip32"
 import { entropyToMnemonic, mnemonicToEntropy, mnemonicToSeedSync } from "@scure/bip39"
 import { bech32, bech32m, createBase58check } from "@scure/base"
 import { ripemd160 } from "@noble/hashes/legacy.js"
-import { sha256 } from "@noble/hashes/sha2.js"
-import { concatBytes } from "@noble/hashes/utils.js"
+import { hmac } from "@noble/hashes/hmac.js"
+import { sha256, sha512 } from "@noble/hashes/sha2.js"
+import { concatBytes, utf8ToBytes } from "@noble/hashes/utils.js"
 import { networkOf, type Family } from "@/lib/chains"
 import { eccKeysAt, p2mrTree } from "@/lib/p2mr"
 import { displayXpub, type Account } from "@/lib/wallet"
@@ -23,6 +24,20 @@ export function exampleSeed(wordlist: string[]) {
   const seed = mnemonicToSeedSync(mnemonic)
   const master = HDKey.fromMasterSeed(seed)
   return { words, checksumBits: (mnemonicToEntropy(mnemonic, wordlist).length * 8) / 32, seed, key: master.privateKey!, chainCode: master.chainCode!, fingerprint: master.fingerprint }
+}
+
+export const SEED_ROUNDS = 2048
+/** BIP 39's PBKDF2 (no passphrase) with every round kept: its output, and the XOR of all outputs so far. The last mix is the seed. */
+export function seedRounds(mnemonic: string) {
+  const key = utf8ToBytes(mnemonic)
+  const salt = concatBytes(utf8ToBytes("mnemonic"), Uint8Array.of(0, 0, 0, 1))
+  const rounds: { output: Uint8Array; mix: Uint8Array }[] = []
+  for (let i = 0; i < SEED_ROUNDS; i++) {
+    const before = rounds[i - 1]
+    const output = hmac(sha512, key, before?.output ?? salt)
+    rounds.push({ output, mix: before ? output.map((b, j) => b ^ before.mix[j]) : output })
+  }
+  return { salt, rounds }
 }
 
 /** The 78 bytes inside an account's extended public key, as other wallets show it (xpub, or tpub on testnets) */
