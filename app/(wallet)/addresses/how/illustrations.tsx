@@ -2,8 +2,9 @@
 // The drawings of "How your addresses are made". They all draw real bytes: the example's before the account key, the
 // wallet's own after it.
 
-import { LockIcon, LockOpenIcon } from "lucide-react"
+import { LockIcon, LockOpenIcon, Maximize2Icon } from "lucide-react"
 import { bytesToHex } from "@noble/hashes/utils.js"
+import { DialogTrigger } from "@/components/ui/dialog"
 import { TONES, type Tone } from "@/components/p2mr-ui"
 import { cn } from "@/lib/utils"
 import type { Alg } from "@/lib/p2mr"
@@ -35,14 +36,23 @@ export function DataBlock({ label, note, bytes, tone, columns, hex = true }: { l
   )
 }
 
-/** "goes through this function": the label between two blocks */
-export function Funnel({ children, oneWay = true }: { children: React.ReactNode; oneWay?: boolean }) {
+/** "goes through this function": the label between two blocks, or, inside a Dialog, the button that opens it */
+export function Funnel({ children, oneWay = true, opens = false }: { children: React.ReactNode; oneWay?: boolean; opens?: boolean }) {
   return (
     <div className="flex flex-col items-center">
       <span className="h-3 w-px bg-border" />
-      <span className="rounded-full border bg-card px-3 py-1 text-center font-mono text-[11px]" title={oneWay ? "One way: the result doesn't lead back to what went in" : undefined}>
-        {children}
-      </span>
+      {opens ? (
+        <DialogTrigger className="flex cursor-pointer items-center gap-2 rounded-full border border-primary/50 bg-primary/10 px-3 py-1 font-mono text-[11px] transition-colors hover:bg-primary/20 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+          {children}
+          <span className="flex items-center gap-1 font-sans font-medium">
+            <Maximize2Icon className="size-3" aria-hidden /> See inside
+          </span>
+        </DialogTrigger>
+      ) : (
+        <span className="rounded-full border bg-card px-3 py-1 text-center font-mono text-[11px]" title={oneWay ? "One way: the result doesn't lead back to what went in" : undefined}>
+          {children}
+        </span>
+      )}
       <svg viewBox="0 0 10 14" className="h-3.5 w-2.5 text-muted-foreground" aria-hidden>
         <path d="M5 0V11M1 7.5 5 12l4-4.5" fill="none" stroke="currentColor" strokeWidth={1.2} />
       </svg>
@@ -50,8 +60,19 @@ export function Funnel({ children, oneWay = true }: { children: React.ReactNode;
   )
 }
 
-/** The words as cards, the picked one's number and bits, and all the bits in a row */
-export function Words({ words, checksumBits, picked, onPick }: { words: { word: string; index: number; bits: string }[]; checksumBits: number; picked: number; onPick: (i: number) => void }) {
+const Written = ({ rows }: { rows: [string, string][] }) => (
+  <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
+    {rows.map(([name, value]) => (
+      <div key={name} className="contents">
+        <dt className="text-muted-foreground">{name}</dt>
+        <dd className="font-mono font-medium break-all">{value}</dd>
+      </div>
+    ))}
+  </dl>
+)
+
+/** The words as cards, the picked one's number, all the bits in a row, and the whole number they write */
+export function Words({ words, entropy, checksumBits, picked, onPick }: { words: { word: string; index: number; bits: string }[]; entropy: Uint8Array; checksumBits: number; picked: number; onPick: (i: number) => void }) {
   const total = words.length * 11
   return (
     <div className="flex flex-col gap-3">
@@ -74,9 +95,18 @@ export function Words({ words, checksumBits, picked, onPick }: { words: { word: 
           </li>
         ))}
       </ol>
-      <p className="rounded-xl border bg-background/50 px-3 py-2 text-xs" aria-live="polite">
-        <span className="font-mono font-medium">{words[picked].word}</span> is number <span className="font-mono font-medium">{words[picked].index}</span> on the list, <span className="font-mono font-medium">{words[picked].bits}</span> in binary
-      </p>
+      <div className="flex flex-col gap-2 rounded-xl border bg-background/50 px-3 py-2.5 text-xs" aria-live="polite">
+        <p>
+          <span className="font-mono font-medium">{words[picked].word}</span> as a number: its place on the list, counting from 0
+        </p>
+        <Written
+          rows={[
+            ["Decimal", String(words[picked].index)],
+            ["Hex", `0x${words[picked].index.toString(16).padStart(3, "0")}`],
+            ["Binary", words[picked].bits],
+          ]}
+        />
+      </div>
       <div aria-hidden className="grid gap-px" style={{ gridTemplateColumns: "repeat(44, minmax(0, 1fr))" }}>
         {words.flatMap((w, i) =>
           Array.from(w.bits, (bit, j) => {
@@ -98,6 +128,15 @@ export function Words({ words, checksumBits, picked, onPick }: { words: { word: 
         <span className="flex items-center gap-1.5">
           <span className="size-2 rounded-full bg-emerald-500" /> {checksumBits} checksum bits
         </span>
+      </div>
+      <div className="flex flex-col gap-2 rounded-xl border bg-background/50 px-3 py-2.5 text-xs">
+        <p>The whole random number, without the checksum</p>
+        <Written
+          rows={[
+            ["Decimal", BigInt(`0x${bytesToHex(entropy)}`).toString()],
+            ["Hex", `0x${bytesToHex(entropy)}`],
+          ]}
+        />
       </div>
     </div>
   )

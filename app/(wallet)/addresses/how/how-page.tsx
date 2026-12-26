@@ -33,16 +33,18 @@ import { wordlist } from "@scure/bip39/wordlists/english.js"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { Dialog } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ScriptView } from "@/components/p2mr-script"
 import { Bytes, Code, LEAF_HASH_NOTE, MerkleDiagram, Reveal, SCHEME_COPY, SHRINCS_KEY, TechnicalSwitch, leafPreimage, type LeafSide } from "@/components/p2mr-ui"
 import { copy, shorten } from "@/components/site-header"
 import { useWallet } from "@/components/wallet-provider"
-import { exampleSeed, pathLevels, traceAddress, xpubBytes, type AddressTrace } from "@/lib/derivation"
+import { EXAMPLE_ENTROPY, exampleSeed, pathLevels, traceAddress, xpubBytes, type AddressTrace } from "@/lib/derivation"
 import { P2MR_SCHEMES, leafHash, shrincsSeedLabel, usesP521, type P2mrKeys } from "@/lib/p2mr"
 import { cn } from "@/lib/utils"
 import { CHAINS, CHAIN_IDS, deriveAddress, displayXpub, type Account, type Chain, type Family, type WalletInfo } from "@/lib/wallet"
 import { AddressAnatomy, Bricks, ColoredAddress, DataBlock, Funnel, KeyTree, PathStairs, Regroup, Words } from "./illustrations"
+import { RoundsDialog } from "./rounds-dialog"
 
 // ---------------------------------------------------------------------------------------------------------------
 // Where each thing is defined
@@ -347,7 +349,7 @@ function WordsStep({ n, wallet }: { n: number; wallet: WalletInfo }) {
         </>
       }
     >
-      <Words words={words} checksumBits={checksumBits} picked={picked} onPick={setPicked} />
+      <Words words={words} entropy={EXAMPLE_ENTROPY} checksumBits={checksumBits} picked={picked} onPick={setPicked} />
     </Step>
   )
 }
@@ -381,7 +383,10 @@ function SeedStep({ n, wallet, p2mr }: { n: number; wallet: WalletInfo; p2mr: bo
           .join(" ")}{" "}
         … {words.at(-1)!.word}
       </div>
-      <Funnel>PBKDF2 · 2,048 rounds</Funnel>
+      <Dialog>
+        <Funnel opens>PBKDF2 · 2,048 rounds</Funnel>
+        <RoundsDialog mnemonic={words.map((w) => w.word).join(" ")} />
+      </Dialog>
       <DataBlock label="Seed of the example" bytes={seed} tone="seed" />
     </Step>
   )
